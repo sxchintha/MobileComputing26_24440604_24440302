@@ -10,3 +10,4 @@ MCS4302 Mobile Computing group project: QR scan-to-unlock bike-share with simula
 - `experiments/data/` — input datasets and raw measurements
 - `experiments/results/` — processed results and plots
 - `docs/` — scope, report, design notes
+#testing this
