@@ -29,3 +29,9 @@ A lock container joins `lock_net`, needs `cap_add: NET_ADMIN`, and at startup se
 ```bash
 ip route add 172.31.0.0/24 via 172.30.0.2 && ip route del default
 ```
+
+Switch the profile for all locks:
+
+```bash
+experiments/scripts/netem_profile.sh weak3g   # good4g | weak3g | lossy | outage | clear
+```
