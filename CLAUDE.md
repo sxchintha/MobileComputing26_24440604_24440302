@@ -8,7 +8,7 @@ QR scan-to-unlock bike-share with simulated IoT smart locks and theft alerts. Th
 
 Research questions:
 - **RQ1 — Unlock delivery:** MQTT push (QoS 0/1) vs HTTP polling (2–60 s) and long-polling under good 4G, weak 3G, lossy rural and outage network profiles. Measure unlock latency, success rate, expired/rejected commands, lock bytes, and radio-on time (RRC state model as battery proxy).
-- **RQ2 — Theft detection:** GPS-only vs GPS + accelerometer fusion (threshold sweeps), and detection on the lock (edge, default) vs on the backend (cloud). Measure detection vs false alarm rate, time to siren, siren success during outages, parked telemetry bytes.
+- **RQ2 — Theft detection:** GPS-only vs GPS + accelerometer fusion (threshold sweeps), and detection on the lock (edge, default) vs on the backend (cloud). Plus a service-area geofence: leaving it while locked is theft; in a ride it warns, then escalates. Measure detection vs false alarm rate, time to siren, siren success during outages, parked telemetry bytes.
 - **Security:** park validation (spot empty + GPS within a radius set from measured drift; count false rejections) and command channel (per-lock MQTT credentials, topic access rules, TLS, HMAC-signed commands with ID + expiry). Measure TLS/signing overhead.
 
 Stack and setup:

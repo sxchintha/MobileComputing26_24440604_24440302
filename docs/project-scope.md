@@ -4,7 +4,12 @@
 
 ## Revised summary
 
-No revisions since the scope was finalized.
+- **2026-11-29: Service-area geofence added to theft detection.** A bike that leaves the service-area polygon while locked is treated as theft (siren and alert), whatever the motion rule says. During a ride, leaving the area warns the rider and alerts the operator, and is escalated to theft only after a grace period or beyond an outer limit; the lock never engages during a ride. Drift near the boundary is handled with a margin set from the measured GPS drift (the same number as the park radius) plus hysteresis. Experiment 2 gains boundary scenarios and geofence false alarms vs margin. *Why:* motion and distance rules alone do not cover a bike being taken out of the operating area, and the geofence adds a location-based-services element. Design: [theft-detection-plan.md](theft-detection-plan.md).
+- **2026-12-01: Response to theft defined (siren, tracking mode, freeze, lock at next stop).**
+  - **Tracking mode:** after a theft decision, the bike reports its position every 5 s.
+  - **Freeze:** the bike refuses any normal unlock until an operator resolves the alert or sends a signed `RELEASE`.
+  - **Lock at next stop:** if a rider leaves the service area and stays out, the lock closes only once the bike has stood still for 10 s. The system then ends the ride and flags it for review. The lock never closes while the bike is moving.
+  - *Why:* a siren alone does nothing against a rider who keeps the bike, and locking a moving wheel is unsafe. Design: "Response to theft" in [theft-detection-plan.md](theft-detection-plan.md).
 
 ## Overview
 
@@ -48,10 +53,10 @@ Scope areas covered: mobile IoT, mobile client-server, mobile edge computing, lo
 
 ### D. Theft alert
 1. While locked, the lock stays quiet: it sends only a periodic heartbeat, and starts reporting GPS and accelerometer readings when it senses motion (motion-triggered reporting).
-2. The detection rule (GPS-only or GPS + accelerometer) decides whether the bike is being moved. It runs either on the lock (edge mode, default) or on the backend (cloud mode, for comparison).
+2. The detection rule (GPS-only or GPS + accelerometer) decides whether the bike is being moved; separately, a bike that leaves the service-area geofence while locked is always treated as theft. It runs either on the lock (edge mode, default) or on the backend (cloud mode, for comparison).
 3. Edge mode: the lock sounds its siren immediately, then sends the alert to the backend (queued and retried if offline). Cloud mode: the backend detects the theft and sends an alarm command to the lock, which then sounds the siren.
 4. The alert appears on the operator's map with the bike's live position.
-5. The operator can silence the alarm from the dashboard, or it stops automatically after a set time.
+5. The operator can silence the alarm from the dashboard, or it stops automatically after a set time. Until the operator resolves the alert or sends a signed release, the bike stays frozen (no unlock) and reports its position every few seconds. If the rider stays outside the service area during a ride, the lock closes once the bike has stopped, never while it is moving.
 
 ## In scope (built for real)
 
@@ -135,7 +140,7 @@ Each Experiment 1 latency condition is run at least 100 times (unlock runs are c
 | | Experiment 1: unlock delivery | Experiment 2: theft detection |
 | --- | --- | --- |
 | Compared | MQTT push (QoS 0 and 1, persistent session) vs HTTP polling (2 s, 5 s, 30 s and 60 s intervals) and HTTP long-polling; also at equal data use, not only fixed intervals. TLS and HTTP connection reuse are the same for both modes | GPS-only distance rule vs GPS + accelerometer fusion, each across a sweep of thresholds; detection on the lock (edge) vs on the backend (cloud) |
-| Varied | Network profile: good 4G, weak 3G, lossy rural, outage; MQTT keepalive | Composed scenarios (theft, drift, knock, vibration), drift level, and network profile (for edge vs cloud) |
+| Varied | Network profile: good 4G, weak 3G, lossy rural, outage; MQTT keepalive | Composed scenarios (theft, drift, knock, vibration, boundary crossing, parked near the boundary), drift level, geofence margin, and network profile (for edge vs cloud) |
 | Measured | Unlock latency (scan to lock acknowledgement), success rate, expired/rejected commands, bytes used by the lock, radio-active time as a battery proxy | Detection rate vs false alarm rate curve, time to detect, time from the bike moving to the siren sounding, siren success rate during outages, and telemetry bytes while parked |
 | Hypothesis | MQTT gives lower latency and less idle data; polling degrades less predictably on lossy links; MQTT needs reconnect handling to survive outages | Fusion cuts false alarms sharply with similar detection rate and delay; edge detection sounds the siren faster and still works during outages, while cloud detection fails |
 | Tools | tc/netem in Docker, backend and lock timestamps, Wireshark for bytes | Composed labeled scenarios from public datasets, replay simulator, Python analysis |
