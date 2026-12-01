@@ -1,0 +1,22 @@
+from fastapi import APIRouter, status
+from sqlalchemy import select
+
+from app.auth import CurrentUser, Session
+from app.models import OPEN_RIDE_STATUSES, Ride
+from app.schemas import RideOut, UnlockIn
+from app.unlock import request_unlock
+
+router = APIRouter(prefix="/rides")
+
+
+@router.post("/unlock", status_code=status.HTTP_201_CREATED)
+async def unlock(body: UnlockIn, user: CurrentUser, session: Session) -> RideOut:
+    return RideOut.model_validate(await request_unlock(session, user, body.bike_qr))
+
+
+@router.get("/current")
+async def current_ride(user: CurrentUser, session: Session) -> RideOut | None:
+    ride = await session.scalar(
+        select(Ride).where(Ride.user_id == user.id, Ride.status.in_(OPEN_RIDE_STATUSES))
+    )
+    return RideOut.model_validate(ride) if ride else None
