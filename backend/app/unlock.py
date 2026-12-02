@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.models import Bike, Command, Plan, Ride, User, UserPackage
+from protocol.envelope import MessageType
 
 
 async def active_pass(session: AsyncSession, user: User, now: datetime) -> Plan | None:
@@ -51,7 +52,7 @@ async def request_unlock(session: AsyncSession, user: User, bike_qr: str) -> Rid
         Command(
             bike_id=bike.id,
             ride_id=ride.id,
-            type="unlock",
+            type=MessageType.UNLOCK,
             mode=bike.delivery_mode,
             issued_at=now,
             expires_at=now + timedelta(seconds=settings.command_ttl_seconds),

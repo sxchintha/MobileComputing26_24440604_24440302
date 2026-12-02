@@ -36,7 +36,7 @@ async def test_unlock_opens_ride_and_queues_command(client):
         bike = await s.scalar(select(Bike).where(Bike.qr_code == "BIKE-B001"))
         cmd = await s.scalar(select(Command).where(Command.ride_id == ride["id"]))
     assert bike.status == "in_ride"
-    assert (cmd.type, cmd.mode, cmd.bike_id) == ("unlock", "mqtt", bike.id)
+    assert (cmd.type, cmd.mode, cmd.bike_id) == ("UNLOCK", "mqtt", bike.id)
     assert cmd.expires_at - cmd.issued_at == timedelta(seconds=settings.command_ttl_seconds)
 
 
