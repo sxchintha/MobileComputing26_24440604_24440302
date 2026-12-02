@@ -3,6 +3,7 @@ name = "bikeshare-backend"
 version = "0.1.0"
 requires-python = ">=3.14"
 dependencies = [
+    "aiomqtt>=2.5.1",
     "alembic>=1.20.1",
     "asyncpg>=0.32.0",
     "bcrypt>=5.0.0",

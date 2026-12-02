@@ -1,5 +1,6 @@
 from pathlib import Path
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 ROOT_ENV_FILE = Path(__file__).resolve().parents[2] / ".env"
@@ -13,6 +14,14 @@ class Settings(BaseSettings):
     jwt_secret: str
     token_ttl_hours: int = 24
     command_ttl_seconds: int = 30
+    command_master_key: str
+    command_signing: bool = True
+    # How long after a command expires the backend still waits for its acknowledgement.
+    ack_grace_seconds: int = 5
+    unlock_qos: int = Field(1, ge=0, le=1)
+    mqtt_host: str = "localhost"
+    mqtt_port: int = 1883
+    mqtt_client_id: str = "bikeshare-backend"
 
 
 settings = Settings()

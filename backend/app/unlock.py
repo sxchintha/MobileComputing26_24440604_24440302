@@ -1,12 +1,12 @@
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 
 from fastapi import HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.config import settings
-from app.models import Bike, Command, Plan, Ride, User, UserPackage
+from app.commands import add_command, new_command
+from app.models import Bike, Plan, Ride, User, UserPackage
 from protocol.envelope import MessageType
 
 
@@ -48,15 +48,7 @@ async def request_unlock(session: AsyncSession, user: User, bike_qr: str) -> Rid
         await session.rollback()
         raise HTTPException(status.HTTP_409_CONFLICT, "ride_already_open")
 
-    session.add(
-        Command(
-            bike_id=bike.id,
-            ride_id=ride.id,
-            type=MessageType.UNLOCK,
-            mode=bike.delivery_mode,
-            issued_at=now,
-            expires_at=now + timedelta(seconds=settings.command_ttl_seconds),
-        )
-    )
+    add_command(session, bike, ride.id, MessageType.UNLOCK, now)
     await session.commit()
+    new_command.set()
     return ride
