@@ -46,6 +46,59 @@ services:
       server_net:
         ipv4_address: 172.31.0.2
 
+  # backend and bike are in the "app" profile, so a plain `docker compose up` leaves
+  # port 8000 free for `make api`. Start them with `make sim`.
+  backend:
+    profiles: [app]
+    image: bikeshare-app
+    build: backend
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000
+    # APP_* variables let the end-to-end test use its own secrets, database and port.
+    env_file: ${APP_ENV_FILE:-.env}
+    environment:
+      BACKEND_DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${APP_DB_NAME:-${POSTGRES_DB}}
+      BACKEND_MQTT_HOST: mosquitto
+      BACKEND_MQTT_PORT: "1883"
+    ports:
+      - "${APP_PORT:-8000}:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      mosquitto:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 2s
+      retries: 15
+    networks:
+      server_net:
+        ipv4_address: 172.31.0.12
+
+  bike:
+    profiles: [app]
+    image: bikeshare-app
+    pull_policy: never
+    command: sh bike_simulator/entrypoint.sh
+    # Without an init process, Python as PID 1 would ignore `docker stop`.
+    init: true
+    cap_add:
+      - NET_ADMIN
+    environment:
+      BIKE_ID: ${BIKE_ID:-B001}
+      # The bike gets only its own key; `make sim` derives it from the master key.
+      BIKE_KEY: ${BIKE_KEY:-}
+      BIKE_SIGNING: ${BACKEND_COMMAND_SIGNING:-true}
+      BIKE_MQTT_HOST: 172.31.0.11
+      BIKE_STATE_FILE: ${BIKE_STATE_FILE:-/data/${BIKE_ID:-B001}.json}
+    volumes:
+      - bike_state:/data
+    depends_on:
+      - router
+      - mosquitto
+    networks:
+      lock_net:
+        ipv4_address: 172.30.0.11
+
 networks:
   # Not `internal: true`: Docker then drops packets leaving the subnet, including
   # those forwarded by the router. Locks delete their default route instead.
@@ -60,3 +113,4 @@ networks:
 
 volumes:
   pgdata:
+  bike_state:
