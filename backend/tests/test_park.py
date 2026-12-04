@@ -267,7 +267,7 @@ async def test_unlock_and_park_with_a_real_bike(client, observer, tmp_path):  # 
     """Needs the Mosquitto container."""
     simulated = SimulatedBike(BIKE, BIKE_KEY, tmp_path / f"{uuid.uuid4()}.json")
     headers = await auth_headers(client, RICH)
-    tasks = [asyncio.create_task(run_bridge())]
+    tasks = [asyncio.create_task(run_bridge(Inbox()))]
 
     async def current_ride() -> dict | None:
         return (await client.get("/rides/current", headers=headers)).json()

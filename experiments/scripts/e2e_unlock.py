@@ -1,6 +1,6 @@
 """End-to-end unlock test: rider API, backend, broker, router (netem) and bike container.
 
-Run with `make e2e`. It uses its own database, secrets, bike and MQTT client ID, so development
+Run with `make e2e`; it runs every delivery mode. It uses its own database, secrets, bike and MQTT client ID, so development
 data is not touched. It recreates the backend and bike containers and removes them afterwards,
 and leaves the network profile cleared.
 """
@@ -16,6 +16,8 @@ from pathlib import Path
 DATABASE = "bikeshare_e2e"
 BIKE = "B019"
 API_PORT = "8099"
+MODES = ("mqtt", "poll", "longpoll")
+POLL_SECONDS = "5"
 ROOT = Path(__file__).resolve().parents[2]
 BACKEND_SETTINGS = {
     "BACKEND_JWT_SECRET": "e2e-only-secret-at-least-32-bytes-long",
@@ -45,6 +47,7 @@ from app.config import settings  # noqa: E402
 from app.db import SessionLocal, engine  # noqa: E402
 from app.models import OPEN_RIDE_STATUSES, Base, Bike, Command, Ride  # noqa: E402
 from app.seed import TEST_PASSWORD, TEST_RIDERS, seed  # noqa: E402
+from app.set_mode import set_mode  # noqa: E402
 from protocol.envelope import derive_bike_key  # noqa: E402
 
 RIDER = next(iter(TEST_RIDERS))
@@ -76,7 +79,11 @@ async def prepare_database() -> None:
         await connection.run_sync(Base.metadata.create_all)
     async with SessionLocal() as session:
         await seed(session)
-        # So that "locked" can only mean the bike container has reported in.
+
+
+async def mark_offline() -> None:
+    """So that "locked" can only mean the new bike container has reported in."""
+    async with SessionLocal() as session:
         await session.execute(update(Bike).where(Bike.lock_id == BIKE).values(lock_state="offline"))
         await session.commit()
 
@@ -139,19 +146,26 @@ def seconds_to_open(ride: Ride) -> float:
     return (ride.started_at - ride.requested_at).total_seconds()
 
 
-async def long_outage(api: httpx.AsyncClient) -> None:
+async def long_outage(api: httpx.AsyncClient, mode: str) -> None:
     netem("outage")
     ride_id = await unlock(api)
     await until("failed ride", 45, ride_id, lambda s: s[0].status == "failed")
     netem("clear")
-    # TCP backs off during the outage, so the queued command can take a while to arrive.
-    ride, bike, command = await until("late command reply", 90, ride_id, lambda s: s[2].ack_status is not None)
-    assert command.ack_status == "expired", command.ack_status
+    if mode == "mqtt":
+        # TCP backs off during the outage, so the queued command can take a while to arrive.
+        await until("late command reply", 90, ride_id, lambda s: s[2].ack_status is not None)
+    else:
+        # An expired command is not handed out over HTTP, unless it was already on its way when the
+        # link dropped. Wait long enough for the bike to ask again.
+        await asyncio.sleep(40)
+    ride, bike, command = await state_of(ride_id)
+    allowed = ("expired",) if mode == "mqtt" else (None, "expired")
+    assert command.ack_status in allowed, command.ack_status
     assert (ride.status, bike.status, bike.lock_state) == ("failed", "available", "locked")
-    print("PASS long outage: ride failed, the late unlock was rejected as expired, bike stayed locked")
+    print(f"PASS {mode} long outage: ride failed, the late unlock did not open the bike (ack {command.ack_status})")
 
 
-async def short_outage(api: httpx.AsyncClient) -> None:
+async def short_outage(api: httpx.AsyncClient, mode: str) -> None:
     netem("outage")
     ride_id = await unlock(api)
     await asyncio.sleep(8)
@@ -159,18 +173,25 @@ async def short_outage(api: httpx.AsyncClient) -> None:
     netem("clear")
     ride, bike, _ = await until("active ride", 25, ride_id, lambda s: s[0].status == "active")
     assert bike.lock_state == "unlocked"
-    print(f"PASS short outage: unlock delivered after reconnecting, opened {seconds_to_open(ride):.1f} s after request")
+    print(f"PASS {mode} short outage: unlock delivered afterwards, opened {seconds_to_open(ride):.1f} s after request")
 
 
-async def good_network(api: httpx.AsyncClient) -> None:
+async def good_network(api: httpx.AsyncClient, mode: str) -> None:
     netem("good4g")
     ride_id = await unlock(api)
     ride, bike, command = await until("active ride", 10, ride_id, lambda s: s[0].status == "active")
     assert (bike.status, bike.lock_state, command.ack_status) == ("in_ride", "unlocked", "ok")
-    print(f"PASS good 4G: opened {seconds_to_open(ride):.2f} s after request")
+    print(f"PASS {mode} good 4G: opened {seconds_to_open(ride):.2f} s after request")
 
 
-async def run_scenarios(env: dict[str, str]) -> None:
+async def run_scenarios(env: dict[str, str], mode: str) -> None:
+    netem("clear")
+    # The new containers must not see the retained status of the previous mode's bike.
+    await clear_broker()
+    await end_open_rides()
+    await set_mode(BIKE, mode)
+    await mark_offline()
+    env = env | {"BIKE_MODE": mode}
     compose(env, "up", "-d", "--force-recreate", "--no-deps", "--wait", "backend", "bike")
     async with asyncio.timeout(30):
         while await bike_lock_state() != "locked":
@@ -180,7 +201,7 @@ async def run_scenarios(env: dict[str, str]) -> None:
         assert login.status_code == 200, login.text
         api.headers["Authorization"] = f"Bearer {login.json()['token']}"
         for scenario in (long_outage, short_outage, good_network):
-            await scenario(api)
+            await scenario(api, mode)
             await end_open_rides()
 
 
@@ -193,6 +214,7 @@ async def main() -> None:
             "APP_DB_NAME": DATABASE,
             "APP_PORT": API_PORT,
             "BIKE_ID": BIKE,
+            "BIKE_POLL_SECONDS": POLL_SECONDS,
             "BIKE_KEY": derive_bike_key(settings.command_master_key, BIKE),
             # Inside the container and not on the volume, so every run starts with a fresh locked bike.
             "BIKE_STATE_FILE": "/tmp/bike.json",
@@ -200,11 +222,10 @@ async def main() -> None:
         compose(env, "rm", "--stop", "--force", "backend", "bike")
         compose(env, "up", "-d", "--build", "--wait", "postgres", "mosquitto", "router")
         compose(env, "build", "backend")
-        netem("clear")
-        await clear_broker()
         await prepare_database()
         try:
-            await run_scenarios(env)
+            for mode in MODES:
+                await run_scenarios(env, mode)
         except BaseException:
             compose(env, "logs", "--tail", "40", "backend", "bike")
             raise
