@@ -22,6 +22,10 @@ class UnlockIn(BaseModel):
     bike_qr: str
 
 
+class ParkIn(BaseModel):
+    spot_qr: str
+
+
 class RideOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 

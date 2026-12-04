@@ -19,6 +19,8 @@ class Settings(BaseSettings):
     # How long after a command expires the backend still waits for its acknowledgement.
     ack_grace_seconds: int = 5
     unlock_qos: int = Field(1, ge=0, le=1)
+    # How far the bike may be from the spot it parks in. Unset skips the check until bikes report GPS.
+    park_radius_m: float | None = Field(None, gt=0)
     mqtt_host: str = "localhost"
     mqtt_port: int = 1883
     mqtt_client_id: str = "bikeshare-backend"

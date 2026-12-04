@@ -1,0 +1,5 @@
+.venv
+.pytest_cache
+.bike-state
+**/__pycache__
+tests

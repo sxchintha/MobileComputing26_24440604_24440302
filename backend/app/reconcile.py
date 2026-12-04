@@ -13,7 +13,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.commands import add_command, from_ms
 from app.config import settings
 from app.db import SessionLocal
-from app.models import OPEN_RIDE_STATUSES, Bike, Command, Ride
+from app.models import OPEN_RIDE_STATUSES, Bike, Command, Ride, Spot
+from app.park import end_ride, is_parking, latest_lock, release_spots
 from protocol.bodies import AckBody, AckStatus, LockState, StateBody
 from protocol.envelope import MessageType
 
@@ -24,9 +25,10 @@ async def lock_bike_row(session: AsyncSession, bike_code: str) -> Bike | None:
     return await session.scalar(select(Bike).where(Bike.lock_id == bike_code).with_for_update())
 
 
-def start_ride(ride: Ride, opened_at: datetime) -> None:
+async def start_ride(session: AsyncSession, ride: Ride, opened_at: datetime) -> None:
     ride.status = "active"
     ride.started_at = opened_at
+    await release_spots(session, ride.bike_id)  # the bike has left its parking spot
 
 
 def fail_ride(ride: Ride, bike: Bike) -> None:
@@ -83,11 +85,17 @@ async def apply_ack(session: AsyncSession, bike_code: str, ack: AckBody, now: da
         opened = ack.status in (AckStatus.OK, AckStatus.DUPLICATE) and ack.state == LockState.UNLOCKED
         if ride.status == "pending_unlock":
             if opened:
-                start_ride(ride, from_ms(ack.lock_ts))
+                await start_ride(session, ride, from_ms(ack.lock_ts))
             else:
                 fail_ride(ride, bike)
         elif ride.status == "failed" and opened:
             await relock(session, bike, ride, now)
+    elif ride is not None and command.type == MessageType.LOCK and ride.status == "active":
+        # A park request. As with unlocking, a "duplicate" ack means the first one was lost.
+        if ack.status in (AckStatus.OK, AckStatus.DUPLICATE) and ack.state == LockState.LOCKED:
+            await end_ride(session, ride, bike, from_ms(ack.lock_ts))
+        elif first and (newest := await latest_lock(session, ride.id)) and newest.cmd_id == command.cmd_id:
+            await release_spots(session, bike.id)  # rejected, so the rider can try again at once
     elif first and relocking and command.ride_id == relocking.ride_id and ack.state == LockState.LOCKED:
         bike.status = "available"
     await session.commit()
@@ -102,18 +110,21 @@ async def apply_state(
 
     relocking = await pending_relock(session, bike)
     bike.lock_state = state.lock_state
-    if state.lock_state == LockState.LOCKED:
-        if relocking:
-            bike.status = "available"
+    if state.lock_state == LockState.LOCKED and relocking:
+        bike.status = "available"
     elif state.last_cmd_msg_id is not None:
         command = await session.get(Command, state.last_cmd_msg_id)
-        if command and command.bike_id == bike.id and command.type == MessageType.UNLOCK and command.ride_id:
+        if command and command.bike_id == bike.id and command.ride_id:
             ride = await session.get_one(Ride, command.ride_id)
-            if ride.status == "pending_unlock":
-                # The ack was lost, so the report time is the closest known time the lock opened.
-                start_ride(ride, reported_at)
-            elif ride.status == "failed":
-                await relock(session, bike, ride, now)
+            # If the ack was lost, the report time is the closest known time the lock moved.
+            if command.type == MessageType.UNLOCK and state.lock_state == LockState.UNLOCKED:
+                if ride.status == "pending_unlock":
+                    await start_ride(session, ride, reported_at)
+                elif ride.status == "failed":
+                    await relock(session, bike, ride, now)
+            elif command.type == MessageType.LOCK and state.lock_state == LockState.LOCKED:
+                if ride.status == "active":
+                    await end_ride(session, ride, bike, reported_at)
     await session.commit()
 
 
@@ -144,6 +155,28 @@ async def fail_overdue_unlocks(now: datetime) -> None:
                 await session.commit()
 
 
+async def release_unanswered_parks(now: datetime) -> None:
+    """Free the held spot when a bike has not locked in time. The ride stays active."""
+    deadline = now - timedelta(seconds=settings.ack_grace_seconds)
+    async with SessionLocal() as session:
+        waiting = await session.execute(
+            select(Ride.id, Bike.lock_id)
+            .join(Bike, Bike.id == Ride.bike_id)
+            .join(Spot, and_(Spot.id == Ride.end_spot_id, Spot.occupied_by_bike_id == Ride.bike_id))
+            .where(Ride.status == "active")
+        )
+    for ride_id, bike_code in waiting.all():
+        async with SessionLocal() as session:
+            bike = await lock_bike_row(session, bike_code)
+            ride = await session.get_one(Ride, ride_id)
+            if bike is None or ride.status != "active" or not await is_parking(session, ride):
+                continue
+            command = await latest_lock(session, ride.id)
+            if command and command.expires_at < deadline:
+                await release_spots(session, bike.id)
+                await session.commit()
+
+
 async def resend_relocks(now: datetime) -> None:
     async with SessionLocal() as session:
         codes = await session.scalars(
@@ -160,6 +193,7 @@ async def resend_relocks(now: datetime) -> None:
 
 async def sweep(now: datetime) -> None:
     await fail_overdue_unlocks(now)
+    await release_unanswered_parks(now)
     await resend_relocks(now)
 
 
