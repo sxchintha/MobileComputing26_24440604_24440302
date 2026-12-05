@@ -204,17 +204,19 @@ async def faked_containers(server: str, tmp_path: Path, monkeypatch) -> AsyncIte
 
 
 async def run_condition(tmp_path: Path, runs: int) -> None:
-    env_file = tmp_path / "backend.env"
-    await runner.run_condition({"APP_ENV_FILE": str(env_file)}, env_file, tmp_path / "runs.csv", POLL, runs)
+    env_file, out = tmp_path / "backend.env", tmp_path / "runs.csv"
+    overall = runner.plan(out, [POLL], runs, idle=None)
+    await runner.run_condition({"APP_ENV_FILE": str(env_file)}, env_file, out, POLL, runs, overall)
 
 
-async def test_a_rerun_does_only_the_missing_runs(tmp_path, faked_containers):
+async def test_a_rerun_does_only_the_missing_runs(tmp_path, faked_containers, capsys):
     await run_condition(tmp_path, runs=2)
     await run_condition(tmp_path, runs=2)
     await run_condition(tmp_path, runs=3)
 
     rows = trial.read_rows(tmp_path / "runs.csv")
     assert [(row["trial"], row["ride_status"]) for row in rows] == [("1", "active"), ("2", "active"), ("3", "active")]
+    assert "overall 100% (3/3 runs)" in capsys.readouterr().out
     assert len(faked_containers) == 2
     assert faked_containers[0]["BACKEND_COMMAND_TTL_SECONDS"] == "30"
     assert faked_containers[0]["BACKEND_UNLOCK_QOS"] == "1"
@@ -243,10 +245,13 @@ async def test_a_broken_step_restarts_the_containers(tmp_path, faked_containers,
 
 async def test_idle_traffic_is_recorded_once_per_condition(tmp_path, faked_containers, monkeypatch):
     monkeypatch.setattr(runner, "IDLE_SETTLE_SECONDS", 0)
-    env_file = tmp_path / "backend.env"
+    env_file, out = tmp_path / "backend.env", tmp_path / "runs.csv"
 
     for _ in range(2):
-        await runner.record_idle({"APP_ENV_FILE": str(env_file)}, env_file, tmp_path / "runs.csv", POLL, 0.2)
+        overall = runner.plan(out, [POLL], 100, idle=0.2)
+        await runner.record_idle({"APP_ENV_FILE": str(env_file)}, env_file, out, POLL, 0.2, overall)
+
+    assert str(runner.plan(out, [POLL], 100, idle=0.2)) == "overall 100% (1/1 recordings)"
 
     [recorded] = runner.traffic.read_index(tmp_path / "runs_pcap")
     assert recorded.kind == "idle" and recorded.ended - recorded.started >= 0.2

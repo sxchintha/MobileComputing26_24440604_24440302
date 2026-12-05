@@ -7,7 +7,8 @@ It uses the end-to-end test's database, secrets and bike, so do not run both at 
 backend and bike containers for each condition and removes them at the end. Rows are appended to the
 CSV, and running again with the same file does only the runs still missing. The lock's traffic is
 recorded on the router, into a folder beside the CSV; exp1_traffic.py summarizes it. With --idle,
-each condition is only recorded for that many seconds, with no unlocks.
+each condition is only recorded for that many seconds, with no unlocks. One status line shows the
+overall progress and time left of this command; finished conditions and errors are printed below it.
 """
 
 import argparse
@@ -26,6 +27,7 @@ from typing import BinaryIO
 
 # Imported before the app is: it points the app at the end-to-end database and secrets.
 import e2e_unlock as e2e
+import exp1_progress as progress
 import exp1_traffic as traffic
 import exp1_trial as trial
 import httpx
@@ -37,7 +39,11 @@ DEFAULT_OUT = e2e.ROOT / "experiments" / "data" / "exp1" / "unlocks.csv"
 MAX_ERRORS_IN_A_ROW = 3
 # Before an idle recording, so that the new bike's connecting is not counted.
 IDLE_SETTLE_SECONDS = 15
+# Roughly how long fresh containers take, for the time estimate.
+START_SECONDS = 30
 ROUTER = ("docker", "compose", "exec", "-T", "router")
+# Prints whole lines until main() finds a terminal to rewrite one on.
+screen = progress.StatusLine(None)
 
 
 def tcpdump_script(subnet: str, host: str) -> str:
@@ -49,7 +55,7 @@ def tcpdump_script(subnet: str, host: str) -> str:
 
 def start_tcpdump(file: BinaryIO) -> subprocess.Popen[bytes]:
     script = tcpdump_script("172.30.0.0/24", traffic.BIKE_IP)
-    return subprocess.Popen([*ROUTER, "sh", "-c", script], cwd=e2e.ROOT, stdout=file)
+    return subprocess.Popen([*ROUTER, "sh", "-c", script], cwd=e2e.ROOT, stdout=file, stderr=subprocess.PIPE)
 
 
 def stop_tcpdump() -> None:
@@ -71,14 +77,15 @@ def recording(folder: Path, kind: str, condition: trial.Condition) -> Iterator[N
         process = start_tcpdump(file)
         time.sleep(1)
         if process.poll() is not None:
-            raise RuntimeError("tcpdump did not start on the router; rebuild it with `make up`")
+            reason = process.communicate()[1] or b""
+            raise RuntimeError(f"tcpdump did not start on the router; rebuild it with `make up`. {reason.decode()}")
         started = time.time()
         try:
             yield
         finally:
             ended = time.time()
             stop_tcpdump()
-            process.wait(timeout=10)
+            process.communicate(timeout=10)  # also takes in its closing messages
             traffic.append_index(
                 folder,
                 traffic.Capture(name, kind, condition.variant, condition.profile, condition.ttl_s, started, ended),
@@ -125,13 +132,40 @@ def summarize(out: Path, condition: trial.Condition) -> str:
     return f"{sum(row['ride_status'] == 'active' for row in rows)}/{len(rows)} succeeded{median}"
 
 
+def runs_recorded(out: Path, condition: trial.Condition) -> int:
+    return trial.recorded(out)[(condition.variant, condition.profile, condition.ttl_s)]
+
+
+def idle_recorded(out: Path, condition: trial.Condition, seconds: float) -> bool:
+    wanted = ("idle", condition.variant, condition.profile, condition.ttl_s)
+    return any(
+        (c.kind, c.variant, c.profile, c.ttl_s) == wanted and c.ended - c.started >= seconds
+        for c in traffic.read_index(capture_folder(out))
+    )
+
+
+def plan(out: Path, conditions: list[trial.Condition], runs: int, idle: float | None) -> progress.Progress:
+    """What this command has to do, counting what the files already hold."""
+    if idle:
+        seconds = START_SECONDS + IDLE_SETTLE_SECONDS + idle
+        parts = {c: progress.Part(seconds, 1, int(idle_recorded(out, c, idle))) for c in conditions}
+        return progress.Progress(parts, "recordings")
+    parts = {c: progress.Part(progress.run_seconds(c), runs, min(runs_recorded(out, c), runs)) for c in conditions}
+    return progress.Progress(parts, "runs")
+
+
 async def run_condition(
-    env: dict[str, str], env_file: Path, out: Path, condition: trial.Condition, runs: int
+    env: dict[str, str],
+    env_file: Path,
+    out: Path,
+    condition: trial.Condition,
+    runs: int,
+    overall: progress.Progress,
 ) -> None:
     name = f"{condition.variant} {condition.profile} ttl={condition.ttl_s}"
-    done = trial.recorded(out)[(condition.variant, condition.profile, condition.ttl_s)]
+    done = runs_recorded(out, condition)
     if done >= runs:
-        print(f"{name}: already has {done} runs")
+        screen.log(f"{name}: already has {done} runs")
         return
     rng = random.Random()
     await start(env, env_file, condition)
@@ -139,41 +173,47 @@ async def run_condition(
         await log_in(api)
         errors = 0
         with recording(capture_folder(out), "runs", condition):
+            screen.show(f"{overall} | {name}: first run")
             while done < runs:
                 try:
                     ride_id, row = await trial.measure(api, e2e.BIKE, condition, done + 1, e2e.netem, rng)
                     trial.append_row(out, row)
                     done += 1
-                    print(f"{name} {done}/{runs}: ride {row.ride_status}, ack {row.ack_status} after {row.ack_s} s")
+                    overall.add(condition)
                     await trial.lock_again(api, e2e.BIKE, ride_id, condition)
                     errors = 0
+                    last = f"{row.ride_status}, ack {row.ack_status} after {row.ack_s} s"
+                    screen.show(f"{overall} | {name} {done}/{runs}: {last}")
                 except Exception:  # a long unattended run should recover from one broken step
                     errors += 1
+                    screen.clear()
                     traceback.print_exc()
                     if errors == MAX_ERRORS_IN_A_ROW:
                         raise
                     await start(env, env_file, condition)
-    print(f"DONE {name}: {summarize(out, condition)}")
+    screen.log(f"DONE {name}: {summarize(out, condition)} | {overall}")
 
 
 async def record_idle(
-    env: dict[str, str], env_file: Path, out: Path, condition: trial.Condition, seconds: float
+    env: dict[str, str],
+    env_file: Path,
+    out: Path,
+    condition: trial.Condition,
+    seconds: float,
+    overall: progress.Progress,
 ) -> None:
     """Record a bike that nobody unlocks: what staying reachable costs."""
     name = f"idle {condition.variant} {condition.profile}"
-    folder = capture_folder(out)
-    wanted = ("idle", condition.variant, condition.profile, condition.ttl_s)
-    if any(
-        (c.kind, c.variant, c.profile, c.ttl_s) == wanted and c.ended - c.started >= seconds
-        for c in traffic.read_index(folder)
-    ):
-        print(f"{name}: already recorded")
+    if idle_recorded(out, condition, seconds):
+        screen.log(f"{name}: already recorded")
         return
     await start(env, env_file, condition)
     await asyncio.sleep(IDLE_SETTLE_SECONDS)
-    print(f"{name}: recording for {seconds:.0f} s")
-    with recording(folder, "idle", condition):
+    with recording(capture_folder(out), "idle", condition):
+        screen.show(f"{overall} | {name}: recording for {seconds:.0f} s")
         await asyncio.sleep(seconds)
+    overall.add(condition)
+    screen.log(f"DONE {name} | {overall}")
 
 
 async def run(args: argparse.Namespace) -> None:
@@ -195,20 +235,25 @@ async def run(args: argparse.Namespace) -> None:
         e2e.compose(env, "build", "backend")
         await e2e.prepare_database()
         await trial.give_pass(e2e.RIDER)
+        # Restarting containers for each condition would bury the status line.
+        env["COMPOSE_PROGRESS"] = "quiet"
         # Without unlocks, the outage profile is the same network as good4g.
         profiles = [p for p in args.profiles if not (args.idle and p == "outage")]
+        conditions = [trial.Condition(v, p, args.ttl, grace) for p in profiles for v in args.variants]
+        overall = plan(args.out, conditions, args.runs, args.idle)
+        screen.log(str(overall))
         try:
-            for profile in profiles:
-                for variant in args.variants:
-                    condition = trial.Condition(variant, profile, args.ttl, grace)
-                    if args.idle:
-                        await record_idle(env, env_file, args.out, condition, args.idle)
-                    else:
-                        await run_condition(env, env_file, args.out, condition, args.runs)
+            for condition in conditions:
+                if args.idle:
+                    await record_idle(env, env_file, args.out, condition, args.idle, overall)
+                else:
+                    await run_condition(env, env_file, args.out, condition, args.runs, overall)
         except BaseException:
+            screen.clear()
             e2e.compose(env, "logs", "--tail", "40", "backend", "bike")
             raise
         finally:
+            screen.clear()
             e2e.netem("clear")
             e2e.compose(env, "rm", "--stop", "--force", "backend", "bike")
             await e2e.clear_broker()
@@ -223,7 +268,10 @@ def main() -> None:
     parser.add_argument("--idle", type=float, metavar="SECONDS", help="record idle traffic instead of unlocking")
     parser.add_argument("--ttl", type=int, default=30, help="command expiry in seconds (default 30)")
     parser.add_argument("--out", type=Path, default=DEFAULT_OUT, help=f"CSV file (default {DEFAULT_OUT})")
-    asyncio.run(run(parser.parse_args()))
+    args = parser.parse_args()
+    global screen
+    screen = progress.StatusLine(progress.open_terminal())
+    asyncio.run(run(args))
 
 
 if __name__ == "__main__":

@@ -1,6 +1,12 @@
-.PHONY: help up sim down ps logs db-reset migrate migration seed api test e2e bike netem
+.PHONY: help up sim down ps logs db-reset migrate migration seed api test e2e exp1-smoke exp1 exp1-summary exp1-clear bike netem
 
 BACKEND = cd backend && uv run
+EXP1 = cd backend && PYTHONPATH=. uv run python -u ../experiments/scripts/exp1_unlock.py
+EXP1_SUMMARY = $(BACKEND) python ../experiments/scripts/exp1_summary.py
+EXP1_TRAFFIC = $(BACKEND) python ../experiments/scripts/exp1_traffic.py
+# A new folder for each trial, so that an earlier trial's results are not taken as already done.
+SMOKE := ../experiments/data/smoke/$(shell date +%Y%m%d-%H%M%S)
+ARCHIVE := experiments/archive/$(shell date +%Y%m%d-%H%M%S)
 # Includes the backend and bike containers.
 COMPOSE_ALL = docker compose --profile app
 # How a bike gets its commands, and how often it asks in poll mode.
@@ -10,7 +16,7 @@ interval ?= 5
 DERIVE_BIKE_KEY = $(BACKEND) python -c 'import sys; from app.config import settings; from protocol.envelope import derive_bike_key; print(derive_bike_key(settings.command_master_key, sys.argv[1]))'
 
 help: ## List targets
-	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "  %-10s %s\n", $$1, $$2}'
+	@grep -E '^[a-z0-9-]+:.*## ' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "  %-13s %s\n", $$1, $$2}'
 
 up: ## Start Postgres, Mosquitto and the router (waits until healthy)
 	docker compose up -d --build --wait
@@ -50,6 +56,32 @@ test: ## Run backend tests
 
 e2e: ## End-to-end unlock test through the containers (removes backend and bike afterwards)
 	cd backend && PYTHONPATH=. uv run python -u ../experiments/scripts/e2e_unlock.py
+
+exp1-smoke: ## Short trial of Experiment 1 and its traffic summary (a few minutes)
+	$(EXP1) --runs 2 --variants mqtt-qos1 poll-5s --profiles good4g outage --out $(SMOKE)/unlocks.csv
+	$(EXP1) --idle 60 --variants mqtt-qos1 poll-5s --profiles good4g --out $(SMOKE)/unlocks.csv
+	$(EXP1_SUMMARY) $(SMOKE)/unlocks.csv --out $(SMOKE)/summary.csv
+	$(EXP1_TRAFFIC) $(SMOKE)/unlocks_pcap --out $(SMOKE)/traffic.csv
+
+exp1: ## Run all of Experiment 1 (about 32 h): unlocks, idle traffic, longer expiry. Run again to continue
+	$(EXP1)
+	$(EXP1) --idle 600
+	$(EXP1) --variants poll-30s poll-60s --profiles good4g --ttl 90
+
+exp1-summary: ## Summarize Experiment 1's unlocks and traffic as CSV in experiments/results/exp1/
+	$(EXP1_SUMMARY) ../experiments/data/exp1/unlocks.csv
+	$(EXP1_TRAFFIC) ../experiments/data/exp1/unlocks_pcap
+
+exp1-clear: ## Move earlier Experiment 1 results to experiments/archive/, so the next run starts from zero
+	@if pgrep -f '[e]xp1_unlock' >/dev/null; then echo 'an experiment is running; stop it first' >&2; exit 1; fi
+	@set -e; moved=; \
+	for item in experiments/data/exp1 experiments/data/smoke experiments/results/exp1 exp1.log; do \
+		[ -e $$item ] || continue; \
+		mkdir -p $(ARCHIVE)/$$(dirname $$item); \
+		mv $$item $(ARCHIVE)/$$item; \
+		moved=yes; \
+	done; \
+	if [ -n "$$moved" ]; then echo 'moved to $(ARCHIVE)'; else echo 'nothing to clear'; fi
 
 bike: ## Run one simulated bike on the host: make bike id=B001 mode=longpoll
 	@test -n "$(id)" || (echo 'usage: make bike id=B001 [mode=mqtt|poll|longpoll] [interval=5]' && exit 1)
