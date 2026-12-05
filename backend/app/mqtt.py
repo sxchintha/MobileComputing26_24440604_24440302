@@ -52,14 +52,17 @@ class Inbox:
     def __init__(self) -> None:
         self._latest_status: dict[str, tuple[str, int]] = {}  # bike -> (session_id, seq)
 
-    async def handle(self, topic: str, payload: bytes) -> None:
+    async def handle(self, topic: str, payload: bytes) -> bool:
+        """Apply a message from a bike. False means it was refused."""
         message = read_message(topic, payload)
         if message is None or message.seq is None:
-            return
+            return False
         try:
             await self._apply(message, message.seq)
         except ValidationError:
             logger.warning("invalid body in %s from %s", message.type, message.bike_id)
+            return False
+        return True
 
     async def _apply(self, message: Envelope, seq: int) -> None:
         now = datetime.now(UTC)
@@ -104,10 +107,10 @@ async def send_commands(client: aiomqtt.Client) -> None:
         await client.publish(topic, payload, qos=qos)
 
     while True:
-        new_command.clear()
+        added = new_command.upcoming()
         await dispatch_pending(publish)
         with suppress(TimeoutError):
-            await asyncio.wait_for(new_command.wait(), RETRY_SECONDS)
+            await asyncio.wait_for(added.wait(), RETRY_SECONDS)
 
 
 async def receive_messages(client: aiomqtt.Client, inbox: Inbox) -> None:
@@ -120,9 +123,8 @@ async def receive_messages(client: aiomqtt.Client, inbox: Inbox) -> None:
             logger.exception("could not handle a message on %s", message.topic)
 
 
-async def run_bridge() -> None:
+async def run_bridge(inbox: Inbox) -> None:
     """Stay connected to the broker until cancelled."""
-    inbox = Inbox()
     while True:
         try:
             # A persistent session makes the broker keep replies sent while the backend is disconnected.

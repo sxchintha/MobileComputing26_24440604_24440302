@@ -23,7 +23,18 @@ This starts PostgreSQL (`localhost:5432`), Mosquitto (`localhost:1883`) and a ro
 - **On the host, for development:** `make api`, and `make bike id=B001` in a second terminal. Network profiles do not affect this bike.
 - **In Docker, with a shaped network:** `make sim` starts the backend and bike B001 in containers. `make logs` follows them and `make down` stops everything.
 
-`make test` runs the backend tests. `make e2e` sends unlocks through the containers under outage and good 4G profiles; it uses its own database and bike, and removes any running backend and bike containers.
+`make test` runs the backend tests. `make e2e` sends unlocks through the containers under outage and good 4G profiles in each delivery mode; it uses its own database and bike, and removes any running backend and bike containers.
+
+### Delivery modes
+
+A bike gets its commands over MQTT (`mqtt`, the default), by asking over HTTP every few seconds (`poll`), or with HTTP requests the backend holds open for up to 25 s (`longpoll`):
+
+```bash
+make sim mode=poll interval=5
+make bike id=B001 mode=longpoll
+```
+
+Both targets also set the bike's `delivery_mode` in the database, which decides where the backend sends its commands. Run without `mode`, they switch the bike back to MQTT.
 
 ### Network shaping
 

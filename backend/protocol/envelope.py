@@ -115,3 +115,8 @@ def decode(payload: bytes) -> Envelope:
 
 def derive_bike_key(master_key: str, bike_id: str) -> str:
     return hmac.new(master_key.encode(), bike_id.encode(), hashlib.sha256).hexdigest()
+
+
+def derive_bike_token(bike_key: str) -> str:
+    """The bike's HTTP credential. Derived one way, so sending it does not reveal the signing key."""
+    return hmac.new(bike_key.encode(), b"http-token", hashlib.sha256).hexdigest()

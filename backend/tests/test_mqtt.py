@@ -309,7 +309,7 @@ async def test_untrusted_messages_are_ignored(pending):
 async def test_unlock_round_trip_through_the_broker(client):
     """Needs the Mosquitto container; the test plays the bike."""
     headers = await auth_headers(client, RICH)
-    bridge = asyncio.create_task(run_bridge())
+    bridge = asyncio.create_task(run_bridge(Inbox()))
     try:
         async with asyncio.timeout(10), aiomqtt.Client(settings.mqtt_host, settings.mqtt_port) as bike:
             await bike.subscribe("bikes/B001/cmd", qos=1)

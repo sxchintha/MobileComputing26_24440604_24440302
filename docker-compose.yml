@@ -52,7 +52,9 @@ services:
     profiles: [app]
     image: bikeshare-app
     build: backend
-    command: uvicorn app.main:app --host 0.0.0.0 --port 8000
+    # Idle connections outlive the longest poll interval (60 s), so a polling bike reuses one, as an
+    # MQTT bike does. Held long-polls would otherwise delay shutdown.
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --timeout-keep-alive 75 --timeout-graceful-shutdown 2
     # APP_* variables let the end-to-end test use its own secrets, database and port.
     env_file: ${APP_ENV_FILE:-.env}
     environment:
@@ -88,6 +90,10 @@ services:
       # The bike gets only its own key; `make sim` derives it from the master key.
       BIKE_KEY: ${BIKE_KEY:-}
       BIKE_SIGNING: ${BACKEND_COMMAND_SIGNING:-true}
+      # mqtt, poll or longpoll; the bike's delivery_mode in the database must match.
+      BIKE_MODE: ${BIKE_MODE:-mqtt}
+      BIKE_POLL_SECONDS: ${BIKE_POLL_SECONDS:-5}
+      BIKE_API_URL: http://172.31.0.12:8000
       BIKE_MQTT_HOST: 172.31.0.11
       BIKE_STATE_FILE: ${BIKE_STATE_FILE:-/data/${BIKE_ID:-B001}.json}
     volumes:

@@ -9,8 +9,22 @@ from app.config import settings
 from app.models import Bike, Command
 from protocol.envelope import Envelope, MessageType, derive_bike_key, sign
 
-# Set after committing a new command, so it is sent without waiting for the next poll of the table.
-new_command = asyncio.Event()
+class Signal:
+    """Wakes everyone waiting for it. Take `upcoming()` before reading, so nothing set meanwhile is missed."""
+
+    def __init__(self) -> None:
+        self._event = asyncio.Event()
+
+    def upcoming(self) -> asyncio.Event:
+        return self._event
+
+    def set(self) -> None:
+        self._event.set()
+        self._event = asyncio.Event()
+
+
+# Set after committing a new command, so it is sent without waiting for the next look at the table.
+new_command = Signal()
 
 
 def to_ms(moment: datetime) -> int:

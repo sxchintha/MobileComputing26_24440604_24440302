@@ -7,7 +7,7 @@ import aiomqtt
 import pytest
 
 from app.config import settings
-from app.mqtt import run_bridge
+from app.mqtt import Inbox, run_bridge
 from bike_simulator.bike import Bike, now_ms
 from bike_simulator.connection import run
 from protocol.bodies import AckBody, AckStatus, LockState, StateBody
@@ -159,7 +159,7 @@ async def observer() -> AsyncIterator[aiomqtt.Client]:
 async def test_unlock_sent_while_the_bike_is_offline_arrives_on_reconnect(client, observer, tmp_path):
     simulated = Bike(BIKE, BIKE_KEY, tmp_path / "bike.json")
     headers = await auth_headers(client, RICH)
-    tasks = [asyncio.create_task(run_bridge())]
+    tasks = [asyncio.create_task(run_bridge(Inbox()))]
     try:
         async with asyncio.timeout(15):
             first = asyncio.create_task(run(simulated, settings.mqtt_host, settings.mqtt_port))
