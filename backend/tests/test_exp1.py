@@ -157,7 +157,7 @@ def test_runs_already_in_the_file_are_counted(tmp_path):
 
 @pytest.fixture
 async def faked_containers(server: str, tmp_path: Path, monkeypatch) -> AsyncIterator[list[dict[str, str]]]:
-    """`compose up` starts a bike in this process, and recording runs a stand-in for tcpdump.
+    """`compose up` of the bike starts one in this process, and recording runs a stand-in for tcpdump.
 
     Returns the backend settings each start was given.
     """
@@ -167,10 +167,15 @@ async def faked_containers(server: str, tmp_path: Path, monkeypatch) -> AsyncIte
     def compose(env: dict[str, str], *args: str) -> None:
         if args[0] != "up":
             return
+        if "backend" in args:
+            # The bike must wait: started alongside, its first request would fail.
+            assert "bike" not in args and "--wait" in args
+            lines = Path(env["APP_ENV_FILE"]).read_text().splitlines()
+            starts.append(dict(line.split("=", 1) for line in lines))
+            return
+        assert len(starts) > len(bikes), "the bike was started before its backend"
         for task in bikes:
             task.cancel()
-        lines = Path(env["APP_ENV_FILE"]).read_text().splitlines()
-        starts.append(dict(line.split("=", 1) for line in lines))
         key = derive_bike_key(settings.command_master_key, "B019")
         bike_settings = BikeSettings(id="B019", key=key, mode=env["BIKE_MODE"], poll_seconds=0.1, api_url=server)
         bike = Bike("B019", key, tmp_path / f"B019-{len(starts)}.json")

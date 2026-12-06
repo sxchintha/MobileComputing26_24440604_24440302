@@ -109,8 +109,11 @@ async def start(env: dict[str, str], env_file: Path, condition: trial.Condition)
     }
     env_file.write_text("".join(f"{name}={value}\n" for name, value in backend_settings.items()))
     env = env | {"BIKE_MODE": variant.mode, "BIKE_POLL_SECONDS": str(variant.poll_seconds or 5)}
-    e2e.compose(env, "up", "-d", "--force-recreate", "--no-deps", "--wait", "backend", "bike")
-    await trial.wait_until_ready(e2e.BIKE, 30)
+    # One after the other: a polling bike whose first request fails waits a whole interval to try again.
+    for service in ("backend", "bike"):
+        e2e.compose(env, "up", "-d", "--force-recreate", "--no-deps", "--wait", service)
+    # Allows for one such wait, should the first request fail all the same.
+    await trial.wait_until_ready(e2e.BIKE, 30 + (variant.poll_seconds or 0))
     e2e.netem(trial.base_profile(condition.profile))
 
 
