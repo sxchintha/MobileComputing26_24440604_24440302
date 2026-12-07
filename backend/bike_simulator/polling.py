@@ -3,6 +3,7 @@
 import asyncio
 import json
 import logging
+import ssl
 
 import httpx
 
@@ -16,9 +17,11 @@ REQUEST_TIMEOUT_SECONDS = 10
 LONG_POLL_SECONDS = 25
 
 
-def client_for(api_url: str, bike_key: str) -> httpx.AsyncClient:
+def client_for(api_url: str, bike_key: str, ca_certs: str | None = None) -> httpx.AsyncClient:
+    """`ca_certs` is the CA that signed the backend's certificate, for an https URL."""
     return httpx.AsyncClient(
         base_url=api_url,
+        verify=ssl.create_default_context(cafile=ca_certs) if ca_certs else True,
         headers={"Authorization": f"Bearer {derive_bike_token(bike_key)}"},
         timeout=REQUEST_TIMEOUT_SECONDS,
         # One connection is reused, as MQTT keeps one open. httpx would otherwise close it after 5 s idle.

@@ -14,7 +14,7 @@ from app.models import Bike, Command, Plan, Spot, User, UserPackage, WalletTrans
 from app.mqtt import Inbox, run_bridge
 from app.reconcile import sweep
 from bike_simulator.bike import Bike as SimulatedBike
-from bike_simulator.connection import run
+from bike_simulator.connection import Broker, run
 from protocol.envelope import MessageType
 from tests.conftest import auth_headers
 from tests.test_bike import BIKE, BIKE_KEY, next_status, observer, stop  # noqa: F401  (observer is a fixture)
@@ -274,7 +274,7 @@ async def test_unlock_and_park_with_a_real_bike(client, observer, tmp_path):  # 
 
     try:
         async with asyncio.timeout(15):
-            tasks.append(asyncio.create_task(run(simulated, settings.mqtt_host, settings.mqtt_port)))
+            tasks.append(asyncio.create_task(run(simulated, Broker(settings.mqtt_host, settings.mqtt_port))))
             await next_status(observer, MessageType.STATE)
             riding = Riding(headers, (await unlock(client, headers, f"BIKE-{BIKE}")).json()["id"])
             while (await current_ride() or {}).get("status") != "active":

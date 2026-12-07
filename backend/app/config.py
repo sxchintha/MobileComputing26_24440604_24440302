@@ -24,6 +24,10 @@ class Settings(BaseSettings):
     mqtt_host: str = "localhost"
     mqtt_port: int = 1883
     mqtt_client_id: str = "bikeshare-backend"
+    # Log in to the broker as BACKEND_MQTT_USER. Needed when the broker is not in its open mode.
+    mqtt_auth: bool = False
+    # CA certificate that signed the broker's certificate. Setting it turns TLS on.
+    mqtt_ca: str = ""
 
 
 settings = Settings()
