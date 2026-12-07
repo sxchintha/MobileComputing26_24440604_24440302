@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import socket
 from dataclasses import dataclass
 
 import aiomqtt
@@ -12,6 +13,9 @@ from protocol.envelope import Envelope, MessageType, encode
 logger = logging.getLogger(__name__)
 
 RETRY_SECONDS = 1
+# With Nagle's algorithm on, the reply to a QoS 1 command waits until the broker's TCP ACK for the
+# PUBACK arrives. The HTTP modes already have it off, as asyncio does that by default.
+SOCKET_OPTIONS = ((socket.IPPROTO_TCP, socket.TCP_NODELAY, 1),)
 
 
 @dataclass(frozen=True)
@@ -35,6 +39,7 @@ class Broker:
             username=self.username,
             password=self.password,
             tls_params=aiomqtt.TLSParameters(ca_certs=self.ca_certs) if self.ca_certs else None,
+            socket_options=SOCKET_OPTIONS,
         )
 
 
