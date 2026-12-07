@@ -66,6 +66,9 @@ services:
       BACKEND_MQTT_PORT: ${MQTT_PORT:-1883}
       BACKEND_MQTT_AUTH: ${MQTT_AUTH:-false}
       BACKEND_MQTT_CA: ${MQTT_CA:-}
+      # Uvicorn serves HTTPS when these are set, and plain HTTP when they are empty.
+      UVICORN_SSL_CERTFILE: ${API_CERT:-}
+      UVICORN_SSL_KEYFILE: ${API_KEY:-}
     volumes:
       - ./docker/mosquitto/certs:/certs:ro
     ports:
@@ -76,7 +79,7 @@ services:
       mosquitto:
         condition: service_started
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      test: ["CMD", "python", "-m", "app.healthcheck"]
       interval: 2s
       retries: 15
     networks:
@@ -100,7 +103,8 @@ services:
       # mqtt, poll or longpoll; the bike's delivery_mode in the database must match.
       BIKE_MODE: ${BIKE_MODE:-mqtt}
       BIKE_POLL_SECONDS: ${BIKE_POLL_SECONDS:-5}
-      BIKE_API_URL: http://172.31.0.12:8000
+      BIKE_API_URL: ${API_URL:-http://172.31.0.12:8000}
+      BIKE_API_CA: ${API_CA:-}
       BIKE_MQTT_HOST: 172.31.0.11
       BIKE_MQTT_PORT: ${MQTT_PORT:-1883}
       BIKE_MQTT_AUTH: ${MQTT_AUTH:-false}

@@ -1,13 +1,15 @@
-"""Check that the broker enforces its security. Run `make broker-check security=auth` or `security=tls` with the broker up.
+"""Check that the broker enforces its security. Run `make broker-check` with the broker up in auth or tls mode.
 
-It uses the credentials from .env, as `make sim` does, and exits non-zero if any check fails.
+In tls mode with the backend running (`make sim security=tls`), it also checks the backend's HTTPS. It uses the credentials from .env, as `make sim` does, and exits non-zero if any check fails.
 """
 
 import asyncio
+import ssl
 import sys
 from pathlib import Path
 
 import aiomqtt
+import httpx
 
 from app.config import settings
 from app.mqtt import BROKER_USER
@@ -17,6 +19,7 @@ HOST = "localhost"
 CA = Path(__file__).resolve().parents[2] / "docker" / "mosquitto" / "certs" / "ca.pem"
 BIKE, OTHER_BIKE = "B001", "B002"
 WAIT_SECONDS = 5
+API_PORT = 8000
 
 failures: list[str] = []
 
@@ -82,6 +85,24 @@ async def check_topic_rules(port: int, ca: Path | None) -> None:
         report("a bike cannot write another bike's topics", received == [])
 
 
+async def answers(url: str, ca: Path | None = None) -> bool:
+    verify = ssl.create_default_context(cafile=str(ca)) if ca else True
+    try:
+        async with httpx.AsyncClient(verify=verify, timeout=WAIT_SECONDS) as api:
+            return (await api.get(f"{url}/health")).is_success
+    except httpx.TransportError:
+        return False
+
+
+async def check_https() -> None:
+    secure = f"https://{HOST}:{API_PORT}"
+    if not await answers(secure, CA):
+        print("skipping the HTTPS checks: no backend answers over HTTPS (start `make sim security=tls`)")
+        return
+    report("HTTPS: a client that does not trust the CA refuses the backend", not await answers(secure))
+    report("HTTPS: the backend does not answer plain HTTP", not await answers(f"http://{HOST}:{API_PORT}"))
+
+
 async def main() -> None:
     open_broker = not await is_refused()
     report("the broker refuses a client with no login", not open_broker)
@@ -99,6 +120,7 @@ async def main() -> None:
         report("TLS: a client that trusts the CA connects", not await is_refused(user, password, 8883, CA))
         report("TLS: plain MQTT on the TLS port fails", await is_refused(user, password, 8883))
         await check_topic_rules(8883, CA)
+        await check_https()
 
     print(f"\n{len(failures)} failed" if failures else "\nall passed")
     sys.exit(1 if failures else 0)
