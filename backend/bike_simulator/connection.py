@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import socket
 
 import aiomqtt
 
@@ -11,6 +12,9 @@ from protocol.envelope import Envelope, MessageType, encode
 logger = logging.getLogger(__name__)
 
 RETRY_SECONDS = 1
+# With Nagle's algorithm on, the reply to a QoS 1 command waits until the broker's TCP ACK for the
+# PUBACK arrives. The HTTP modes already have it off, as asyncio does that by default.
+SOCKET_OPTIONS = ((socket.IPPROTO_TCP, socket.TCP_NODELAY, 1),)
 
 
 async def publish(client: aiomqtt.Client, message: Envelope) -> None:
@@ -25,7 +29,9 @@ async def serve(bike: Bike, host: str, port: int) -> None:
     """Handle commands over one connection, until it fails."""
     will = aiomqtt.Will(f"bikes/{bike.id}/status", encode(bike.new_session()), qos=1, retain=True)
     # A persistent session makes the broker keep commands sent while the bike is disconnected.
-    async with aiomqtt.Client(host, port, identifier=bike.id, clean_session=False, will=will) as client:
+    async with aiomqtt.Client(
+        host, port, identifier=bike.id, clean_session=False, will=will, socket_options=SOCKET_OPTIONS
+    ) as client:
         await client.subscribe(f"bikes/{bike.id}/cmd", qos=1)
         await publish(client, bike.state_message())
         logger.info("%s connected, lock %s", bike.id, bike.state.lock_state)
