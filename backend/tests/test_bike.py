@@ -9,7 +9,7 @@ import pytest
 from app.config import settings
 from app.mqtt import Inbox, run_bridge
 from bike_simulator.bike import Bike, now_ms
-from bike_simulator.connection import run
+from bike_simulator.connection import Broker, run
 from protocol.bodies import AckBody, AckStatus, LockState, StateBody
 from protocol.envelope import Envelope, MessageType, decode, derive_bike_key, encode, sign, verify
 from tests.conftest import auth_headers
@@ -162,14 +162,14 @@ async def test_unlock_sent_while_the_bike_is_offline_arrives_on_reconnect(client
     tasks = [asyncio.create_task(run_bridge(Inbox()))]
     try:
         async with asyncio.timeout(15):
-            first = asyncio.create_task(run(simulated, settings.mqtt_host, settings.mqtt_port))
+            first = asyncio.create_task(run(simulated, Broker(settings.mqtt_host, settings.mqtt_port)))
             tasks.append(first)
             await next_status(observer, MessageType.STATE)
             await stop(first)
 
             assert (await unlock(client, headers, f"BIKE-{BIKE}")).status_code == 201
             await asyncio.sleep(0.5)  # let the backend publish while the bike is away
-            tasks.append(asyncio.create_task(run(simulated, settings.mqtt_host, settings.mqtt_port)))
+            tasks.append(asyncio.create_task(run(simulated, Broker(settings.mqtt_host, settings.mqtt_port))))
 
             while (await client.get("/rides/current", headers=headers)).json()["status"] != "active":
                 await asyncio.sleep(0.05)
@@ -204,7 +204,7 @@ async def test_dropped_connection_sends_the_last_will_then_a_new_state(observer,
 
     server = await asyncio.start_server(relay, "127.0.0.1", 0)
     simulated = Bike(BIKE, BIKE_KEY, tmp_path / "bike.json")
-    task = asyncio.create_task(run(simulated, "127.0.0.1", server.sockets[0].getsockname()[1]))
+    task = asyncio.create_task(run(simulated, Broker("127.0.0.1", server.sockets[0].getsockname()[1])))
     try:
         async with asyncio.timeout(15):
             before = await next_status(observer, MessageType.STATE)

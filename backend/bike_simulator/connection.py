@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+from dataclasses import dataclass
 
 import aiomqtt
 
@@ -13,6 +14,30 @@ logger = logging.getLogger(__name__)
 RETRY_SECONDS = 1
 
 
+@dataclass(frozen=True)
+class Broker:
+    host: str
+    port: int
+    # Set when the broker is not in its open mode.
+    username: str | None = None
+    password: str | None = None
+    # CA certificate that signed the broker's certificate. Setting it turns TLS on.
+    ca_certs: str | None = None
+
+    def client(self, identifier: str, will: aiomqtt.Will) -> aiomqtt.Client:
+        # A persistent session makes the broker keep commands sent while the bike is disconnected.
+        return aiomqtt.Client(
+            self.host,
+            self.port,
+            identifier=identifier,
+            clean_session=False,
+            will=will,
+            username=self.username,
+            password=self.password,
+            tls_params=aiomqtt.TLSParameters(ca_certs=self.ca_certs) if self.ca_certs else None,
+        )
+
+
 async def publish(client: aiomqtt.Client, message: Envelope) -> None:
     if message.type == MessageType.ACK:
         await client.publish(f"bikes/{message.bike_id}/ack", encode(message), qos=1)
@@ -21,11 +46,10 @@ async def publish(client: aiomqtt.Client, message: Envelope) -> None:
         await client.publish(f"bikes/{message.bike_id}/status", encode(message), qos=1, retain=True)
 
 
-async def serve(bike: Bike, host: str, port: int) -> None:
+async def serve(bike: Bike, broker: Broker) -> None:
     """Handle commands over one connection, until it fails."""
     will = aiomqtt.Will(f"bikes/{bike.id}/status", encode(bike.new_session()), qos=1, retain=True)
-    # A persistent session makes the broker keep commands sent while the bike is disconnected.
-    async with aiomqtt.Client(host, port, identifier=bike.id, clean_session=False, will=will) as client:
+    async with broker.client(bike.id, will) as client:
         await client.subscribe(f"bikes/{bike.id}/cmd", qos=1)
         await publish(client, bike.state_message())
         logger.info("%s connected, lock %s", bike.id, bike.state.lock_state)
@@ -35,11 +59,11 @@ async def serve(bike: Bike, host: str, port: int) -> None:
                     await publish(client, reply)
 
 
-async def run(bike: Bike, host: str, port: int) -> None:
+async def run(bike: Bike, broker: Broker) -> None:
     """Stay connected until cancelled. A reply lost to a dropped connection is covered by the next STATE."""
     while True:
         try:
-            await serve(bike, host, port)
+            await serve(bike, broker)
         except aiomqtt.MqttError as error:
             logger.warning("connection lost, retrying: %s", error)
         await asyncio.sleep(RETRY_SECONDS)

@@ -16,11 +16,21 @@ from app.db import SessionLocal
 from app.models import Bike, Command
 from app.reconcile import apply_ack, apply_offline, apply_state
 from protocol.bodies import AckBody, OfflineBody, StateBody
-from protocol.envelope import Envelope, MessageType, decode, derive_bike_key, encode, verify
+from protocol.envelope import (
+    Envelope,
+    MessageType,
+    decode,
+    derive_backend_mqtt_password,
+    derive_bike_key,
+    encode,
+    verify,
+)
 
 logger = logging.getLogger(__name__)
 
 RETRY_SECONDS = 1
+# The name the broker's ACL file gives the backend.
+BROKER_USER = "bikeshare-backend"
 TOPIC_TYPES = {
     "ack": {MessageType.ACK},
     "status": {MessageType.STATE, MessageType.HEARTBEAT, MessageType.OFFLINE},
@@ -123,14 +133,24 @@ async def receive_messages(client: aiomqtt.Client, inbox: Inbox) -> None:
             logger.exception("could not handle a message on %s", message.topic)
 
 
+def new_client() -> aiomqtt.Client:
+    # A persistent session makes the broker keep replies sent while the backend is disconnected.
+    return aiomqtt.Client(
+        settings.mqtt_host,
+        settings.mqtt_port,
+        identifier=settings.mqtt_client_id,
+        clean_session=False,
+        username=BROKER_USER if settings.mqtt_auth else None,
+        password=derive_backend_mqtt_password(settings.command_master_key) if settings.mqtt_auth else None,
+        tls_params=aiomqtt.TLSParameters(ca_certs=settings.mqtt_ca) if settings.mqtt_ca else None,
+    )
+
+
 async def run_bridge(inbox: Inbox) -> None:
     """Stay connected to the broker until cancelled."""
     while True:
         try:
-            # A persistent session makes the broker keep replies sent while the backend is disconnected.
-            async with aiomqtt.Client(
-                settings.mqtt_host, settings.mqtt_port, identifier=settings.mqtt_client_id, clean_session=False
-            ) as client:
+            async with new_client() as client:
                 for kind in TOPIC_TYPES:
                     await client.subscribe(f"bikes/+/{kind}", qos=1)
                 async with asyncio.TaskGroup() as tasks:
