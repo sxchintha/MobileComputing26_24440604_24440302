@@ -25,6 +25,8 @@ class BikeSettings(BaseSettings):
     mode: Literal["mqtt", "poll", "longpoll"] = "mqtt"
     poll_seconds: float = Field(5, gt=0)
     api_url: str = "http://localhost:8000"
+    # CA certificate that signed the backend's certificate, for an https api_url.
+    api_ca: str = ""
     mqtt_host: str = "localhost"
     mqtt_port: int = 1883
     # Log in to the broker as this bike, with a password derived from its key.
@@ -45,7 +47,7 @@ async def connect(bike: Bike, settings: BikeSettings) -> None:
         )
         await connection.run(bike, broker)
         return
-    async with polling.client_for(settings.api_url, settings.key) as client:
+    async with polling.client_for(settings.api_url, settings.key, settings.api_ca or None) as client:
         await polling.run(bike, client, settings.poll_seconds if settings.mode == "poll" else None)
 
 
