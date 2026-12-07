@@ -26,10 +26,13 @@ services:
 
   mosquitto:
     image: eclipse-mosquitto:2
+    # mosquitto.conf is the open mode; secure.conf adds logins, topic rules and TLS (see `make broker-setup`).
+    command: mosquitto -c /mosquitto/config/${MOSQUITTO_CONF:-mosquitto.conf}
     ports:
       - "1883:1883"
+      - "8883:8883"
     volumes:
-      - ./docker/mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+      - ./docker/mosquitto:/mosquitto/config:ro
     networks:
       server_net:
         ipv4_address: 172.31.0.11
@@ -60,7 +63,11 @@ services:
     environment:
       BACKEND_DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${APP_DB_NAME:-${POSTGRES_DB}}
       BACKEND_MQTT_HOST: mosquitto
-      BACKEND_MQTT_PORT: "1883"
+      BACKEND_MQTT_PORT: ${MQTT_PORT:-1883}
+      BACKEND_MQTT_AUTH: ${MQTT_AUTH:-false}
+      BACKEND_MQTT_CA: ${MQTT_CA:-}
+    volumes:
+      - ./docker/mosquitto/certs:/certs:ro
     ports:
       - "${APP_PORT:-8000}:8000"
     depends_on:
@@ -95,9 +102,13 @@ services:
       BIKE_POLL_SECONDS: ${BIKE_POLL_SECONDS:-5}
       BIKE_API_URL: http://172.31.0.12:8000
       BIKE_MQTT_HOST: 172.31.0.11
+      BIKE_MQTT_PORT: ${MQTT_PORT:-1883}
+      BIKE_MQTT_AUTH: ${MQTT_AUTH:-false}
+      BIKE_MQTT_CA: ${MQTT_CA:-}
       BIKE_STATE_FILE: ${BIKE_STATE_FILE:-/data/${BIKE_ID:-B001}.json}
     volumes:
       - bike_state:/data
+      - ./docker/mosquitto/certs:/certs:ro
     depends_on:
       - router
       - mosquitto
