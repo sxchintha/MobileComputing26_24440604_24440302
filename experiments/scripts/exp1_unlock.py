@@ -108,7 +108,11 @@ async def start(env: dict[str, str], env_file: Path, condition: trial.Condition)
         "BACKEND_UNLOCK_QOS": str(variant.unlock_qos),
     }
     env_file.write_text("".join(f"{name}={value}\n" for name, value in backend_settings.items()))
-    env = env | {"BIKE_MODE": variant.mode, "BIKE_POLL_SECONDS": str(variant.poll_seconds or 5)}
+    env = env | {
+        "BIKE_MODE": variant.mode,
+        "BIKE_POLL_SECONDS": str(variant.poll_seconds or 5),
+        "BIKE_MQTT_KEEPALIVE": str(variant.keepalive_s),
+    }
     # One after the other: a polling bike whose first request fails waits a whole interval to try again.
     for service in ("backend", "bike"):
         e2e.compose(env, "up", "-d", "--force-recreate", "--no-deps", "--wait", service)
@@ -266,7 +270,13 @@ async def run(args: argparse.Namespace) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0] if __doc__ else None)
     parser.add_argument("--runs", type=int, default=100, help="unlocks per condition (default 100)")
-    parser.add_argument("--variants", nargs="+", choices=list(trial.VARIANTS), default=list(trial.VARIANTS))
+    parser.add_argument(
+        "--variants",
+        nargs="+",
+        choices=list(trial.VARIANTS),
+        default=list(trial.MAIN_VARIANTS),
+        help="default: the main run's seven; the keepalive sweep's are only run by name",
+    )
     parser.add_argument("--profiles", nargs="+", choices=trial.PROFILES, default=list(trial.PROFILES))
     parser.add_argument("--idle", type=float, metavar="SECONDS", help="record idle traffic instead of unlocking")
     parser.add_argument("--ttl", type=int, default=30, help="command expiry in seconds (default 30)")

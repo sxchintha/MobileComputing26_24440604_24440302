@@ -214,6 +214,30 @@ async def run_condition(tmp_path: Path, runs: int) -> None:
     await runner.run_condition({"APP_ENV_FILE": str(env_file)}, env_file, out, POLL, runs, overall)
 
 
+def test_the_main_run_leaves_out_the_keepalive_sweep():
+    assert not set(trial.MAIN_VARIANTS) & set(trial.KEEPALIVE_VARIANTS)
+    assert {variant.keepalive_s for variant in trial.MAIN_VARIANTS.values()} == {trial.DEFAULT_KEEPALIVE_SECONDS}
+    assert [trial.KEEPALIVE_VARIANTS[name].keepalive_s for name in trial.KEEPALIVE_VARIANTS] == [10, 20, 30]
+
+
+async def test_the_bike_is_started_with_its_variants_keepalive(tmp_path, faked_containers, monkeypatch):
+    monkeypatch.setitem(trial.VARIANTS, "test-keepalive", trial.Variant("poll", poll_seconds=0.1, keepalive_s=15))
+    started: list[str] = []
+    real_compose = runner.e2e.compose
+
+    def compose(env: dict[str, str], *args: str) -> None:
+        if args[0] == "up" and "bike" in args:
+            started.append(env["BIKE_MQTT_KEEPALIVE"])
+        real_compose(env, *args)
+
+    monkeypatch.setattr(runner.e2e, "compose", compose)
+    env_file = tmp_path / "backend.env"
+    for name in ("test-keepalive", "test-poll"):
+        await runner.start({"APP_ENV_FILE": str(env_file)}, env_file, trial.Condition(name, "good4g", 30, 5))
+
+    assert started == ["15", "60"]
+
+
 async def test_a_rerun_does_only_the_missing_runs(tmp_path, faked_containers, capsys):
     await run_condition(tmp_path, runs=2)
     await run_condition(tmp_path, runs=2)

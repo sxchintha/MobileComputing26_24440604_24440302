@@ -238,3 +238,48 @@ async def test_dropped_connection_sends_the_last_will_then_a_new_state(observer,
         await stop(task)
         cut()
         server.close()
+
+
+async def test_a_short_keepalive_notices_a_connection_that_goes_silent(observer, tmp_path):
+    """The relay keeps the connection open but passes nothing, as an outage does before TCP gives up."""
+    silent_links: list[asyncio.Event] = []
+    bike_sides: list[asyncio.StreamWriter] = []
+
+    async def pass_on(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, silent: asyncio.Event) -> None:
+        try:
+            while data := await reader.read(4096):
+                if not silent.is_set():
+                    writer.write(data)
+                    await writer.drain()
+        finally:
+            # A silent link must not close the bike's side, or the bike would learn of it without the keepalive.
+            if not silent.is_set():
+                writer.close()
+
+    async def relay(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        silent = asyncio.Event()
+        silent_links.append(silent)
+        bike_sides.append(writer)
+        broker_reader, broker_writer = await asyncio.open_connection(settings.mqtt_host, settings.mqtt_port)
+        await asyncio.gather(
+            pass_on(reader, broker_writer, silent), pass_on(broker_reader, writer, silent), return_exceptions=True
+        )
+
+    server = await asyncio.start_server(relay, "127.0.0.1", 0)
+    simulated = Bike(BIKE, BIKE_KEY, tmp_path / "bike.json")
+    port = server.sockets[0].getsockname()[1]
+    task = asyncio.create_task(run(simulated, Broker("127.0.0.1", port, keepalive=1)))
+    try:
+        # With the default of 60 s, the broker would take about 90 s to publish the Last Will.
+        async with asyncio.timeout(20):
+            before = await next_status(observer, MessageType.STATE)
+            for silent in silent_links:
+                silent.set()
+            will = await next_status(observer, MessageType.OFFLINE)
+            after = await next_status(observer, MessageType.STATE)
+        assert will.body["session_id"] == before.body["session_id"] != after.body["session_id"]
+    finally:
+        await stop(task)
+        for writer in bike_sides:
+            writer.close()
+        server.close()

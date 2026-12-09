@@ -33,6 +33,8 @@ class BikeSettings(BaseSettings):
     mqtt_auth: bool = False
     # CA certificate that signed the broker's certificate. Setting it turns TLS on.
     mqtt_ca: str = ""
+    # How often the bike checks an idle MQTT connection. Shorter finds a broken one sooner and costs more traffic.
+    mqtt_keepalive: int = Field(60, gt=0)
     state_file: Path | None = None
 
 
@@ -44,6 +46,7 @@ async def connect(bike: Bike, settings: BikeSettings) -> None:
             username=settings.id if settings.mqtt_auth else None,
             password=derive_bike_mqtt_password(settings.key) if settings.mqtt_auth else None,
             ca_certs=settings.mqtt_ca or None,
+            keepalive=settings.mqtt_keepalive,
         )
         await connection.run(bike, broker)
         return
