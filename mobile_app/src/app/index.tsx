@@ -1,67 +1,71 @@
-import { useEffect, useState } from 'react';
+import { useFocusEffect, useRouter } from 'expo-router';
+import { useCallback, useState } from 'react';
 import { Button, StyleSheet, Text, View } from 'react-native';
 
-import { API_URL } from '../config';
+import { ApiError, describeError, getCurrentRide, getMe, Me, Ride } from '../api';
+import { useSession } from '../session';
 
-const TIMEOUT_MS = 5000;
+const formatMoney = (cents: number) => `Rs ${(cents / 100).toFixed(2)}`;
 
-type Health = { state: 'checking' } | { state: 'ok' } | { state: 'failed'; reason: string };
+const HomeScreen = () => {
+  const router = useRouter();
+  const { token, signOut } = useSession();
+  const [me, setMe] = useState<Me | null>(null);
+  const [ride, setRide] = useState<Ride | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
-const checkHealth = async (): Promise<Health> => {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
-  try {
-    const response = await fetch(`${API_URL}/health`, { signal: controller.signal });
-    return response.ok ? { state: 'ok' } : { state: 'failed', reason: `HTTP ${response.status}` };
-  } catch (error) {
-    const reason = controller.signal.aborted ? `No reply in ${TIMEOUT_MS / 1000} s` : String(error);
-    return { state: 'failed', reason };
-  } finally {
-    clearTimeout(timer);
-  }
-};
+  const load = useCallback(async () => {
+    if (!token) return;
+    try {
+      const [meResult, rideResult] = await Promise.all([getMe(token), getCurrentRide(token)]);
+      setMe(meResult);
+      setRide(rideResult);
+      setError(null);
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 401) await signOut();
+      else setError(describeError(e));
+    }
+  }, [token, signOut]);
 
-const HealthScreen = () => {
-  const [health, setHealth] = useState<Health>({ state: 'checking' });
-
-  useEffect(() => {
-    checkHealth().then(setHealth);
-  }, []);
-
-  const checkAgain = () => {
-    setHealth({ state: 'checking' });
-    checkHealth().then(setHealth);
-  };
+  useFocusEffect(
+    useCallback(() => {
+      load();
+    }, [load]),
+  );
 
   return (
     <View style={styles.container}>
-      <Text style={styles.status}>
-        {health.state === 'checking' && 'Checking backend…'}
-        {health.state === 'ok' && 'Backend connected'}
-        {health.state === 'failed' && 'Backend unreachable'}
-      </Text>
-      <Text style={styles.detail}>{API_URL}</Text>
-      {health.state === 'failed' && <Text style={styles.detail}>{health.reason}</Text>}
-      <Button title="Check again" onPress={checkAgain} disabled={health.state === 'checking'} />
+      {me && (
+        <View style={styles.card}>
+          <Text style={styles.title}>{me.email}</Text>
+          <Text>Wallet: {formatMoney(me.wallet_cents)}</Text>
+          <Text>Package: {me.active_package ?? 'none'}</Text>
+        </View>
+      )}
+      {error && <Text style={styles.error}>{error}</Text>}
+      {ride ? (
+        <View style={styles.card}>
+          <Text style={styles.title}>
+            {ride.status === 'pending_unlock' ? 'Unlocking your bike…' : 'Ride in progress'}
+          </Text>
+          <Button
+            title={ride.status === 'pending_unlock' ? 'Check unlock' : 'View ride'}
+            onPress={() => router.push(ride.status === 'pending_unlock' ? '/unlock' : '/ride')}
+          />
+        </View>
+      ) : (
+        <Button title="Scan a bike" onPress={() => router.push('/scan')} disabled={!me} />
+      )}
+      <Button title="Sign out" color="#666" onPress={signOut} />
     </View>
   );
 };
 
-export default HealthScreen;
+export default HomeScreen;
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 12,
-    padding: 24,
-  },
-  status: {
-    fontSize: 20,
-    fontWeight: '600',
-  },
-  detail: {
-    textAlign: 'center',
-  },
+  container: { flex: 1, justifyContent: 'center', gap: 16, padding: 24 },
+  card: { gap: 6, padding: 16, borderRadius: 8, borderWidth: 1, borderColor: '#ccc' },
+  title: { fontSize: 18, fontWeight: '600' },
+  error: { color: '#b00020' },
 });
