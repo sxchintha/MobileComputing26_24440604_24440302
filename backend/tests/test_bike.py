@@ -1,4 +1,5 @@
 import asyncio
+import socket
 import uuid
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -177,6 +178,26 @@ async def test_unlock_sent_while_the_bike_is_offline_arrives_on_reconnect(client
     finally:
         for task in tasks:
             await stop(task)
+
+
+async def test_replies_are_not_held_back_by_nagle(observer, tmp_path, monkeypatch):
+    sockets = []
+
+    class Recorded(aiomqtt.Client):
+        async def __aenter__(self):
+            await super().__aenter__()
+            sockets.append(self._client.socket())
+            return self
+
+    monkeypatch.setattr(aiomqtt, "Client", Recorded)
+    simulated = Bike(BIKE, BIKE_KEY, tmp_path / "bike.json")
+    task = asyncio.create_task(run(simulated, Broker(settings.mqtt_host, settings.mqtt_port)))
+    try:
+        async with asyncio.timeout(15):
+            await next_status(observer, MessageType.STATE)
+        assert sockets[0].getsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY)
+    finally:
+        await stop(task)
 
 
 async def forward(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
