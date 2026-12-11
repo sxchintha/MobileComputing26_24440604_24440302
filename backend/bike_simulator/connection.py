@@ -27,6 +27,8 @@ class Broker:
     password: str | None = None
     # CA certificate that signed the broker's certificate. Setting it turns TLS on.
     ca_certs: str | None = None
+    # Seconds of silence before the bike checks the connection, and as many again before it gives up.
+    keepalive: int = 60
 
     def client(self, identifier: str, will: aiomqtt.Will) -> aiomqtt.Client:
         # A persistent session makes the broker keep commands sent while the bike is disconnected.
@@ -39,6 +41,7 @@ class Broker:
             username=self.username,
             password=self.password,
             tls_params=aiomqtt.TLSParameters(ca_certs=self.ca_certs) if self.ca_certs else None,
+            keepalive=self.keepalive,
             socket_options=SOCKET_OPTIONS,
         )
 

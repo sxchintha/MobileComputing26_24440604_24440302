@@ -1,9 +1,13 @@
-.PHONY: help broker-setup broker-check up sim down ps logs db-reset migrate migration seed api test e2e exp1-smoke exp1 exp1-summary exp1-clear bike netem
+.PHONY: help broker-setup broker-check up sim down ps logs db-reset migrate migration seed api test e2e exp1-smoke exp1 exp1-summary exp1-keepalive exp1-keepalive-summary exp1-clear bike netem
 
 BACKEND = cd backend && uv run
 EXP1 = cd backend && PYTHONPATH=. uv run python -u ../experiments/scripts/exp1_unlock.py
 EXP1_SUMMARY = $(BACKEND) python ../experiments/scripts/exp1_summary.py
 EXP1_TRAFFIC = $(BACKEND) python ../experiments/scripts/exp1_traffic.py
+# The keepalive sweep is its own run, with its own data, so that the main run stays as it was.
+KEEPALIVE_VARIANTS = mqtt-qos1-ka10 mqtt-qos1-ka20 mqtt-qos1-ka30
+KEEPALIVE_DATA = ../experiments/data/exp1_keepalive
+KEEPALIVE_RESULTS = ../experiments/results/exp1_keepalive
 # A new folder for each trial, so that an earlier trial's results are not taken as already done.
 SMOKE := ../experiments/data/smoke/$(shell date +%Y%m%d-%H%M%S)
 ARCHIVE := experiments/archive/$(shell date +%Y%m%d-%H%M%S)
@@ -105,6 +109,14 @@ exp1: ## Run all of Experiment 1 (about 32 h): unlocks, idle traffic, longer exp
 exp1-summary: ## Summarize Experiment 1's unlocks and traffic as CSV in experiments/results/exp1/
 	$(EXP1_SUMMARY) ../experiments/data/exp1/unlocks.csv
 	$(EXP1_TRAFFIC) ../experiments/data/exp1/unlocks_pcap
+
+exp1-keepalive: ## Keepalive sweep for MQTT QoS 1 (about 4.5 h): unlocks, then idle traffic. Run again to continue
+	$(EXP1) --variants $(KEEPALIVE_VARIANTS) --profiles good4g lossy outage --out $(KEEPALIVE_DATA)/unlocks.csv
+	$(EXP1) --idle 600 --variants $(KEEPALIVE_VARIANTS) --profiles good4g lossy --out $(KEEPALIVE_DATA)/unlocks.csv
+
+exp1-keepalive-summary: ## Summarize the keepalive sweep as CSV in experiments/results/exp1_keepalive/
+	$(EXP1_SUMMARY) $(KEEPALIVE_DATA)/unlocks.csv --out $(KEEPALIVE_RESULTS)/summary.csv
+	$(EXP1_TRAFFIC) $(KEEPALIVE_DATA)/unlocks_pcap --out $(KEEPALIVE_RESULTS)/traffic.csv
 
 exp1-clear: ## Move earlier Experiment 1 results to experiments/archive/, so the next run starts from zero
 	@if pgrep -f '[e]xp1_unlock' >/dev/null; then echo 'an experiment is running; stop it first' >&2; exit 1; fi

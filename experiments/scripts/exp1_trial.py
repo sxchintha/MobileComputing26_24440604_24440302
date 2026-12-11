@@ -28,6 +28,8 @@ MIN_DELAY_SPREAD_SECONDS = 2
 # A queued MQTT command can arrive long after an outage, because TCP backs off.
 MQTT_SETTLE_SECONDS = 90
 PARK_ATTEMPTS = 6
+# The bike's own default, so that the main run is unchanged by the option.
+DEFAULT_KEEPALIVE_SECONDS = 60
 
 Shape = Callable[[str], None]
 
@@ -37,6 +39,7 @@ class Variant:
     mode: str
     unlock_qos: int = 1
     poll_seconds: float | None = None
+    keepalive_s: int = DEFAULT_KEEPALIVE_SECONDS  # MQTT only
 
     @property
     def settle_seconds(self) -> float:
@@ -44,12 +47,16 @@ class Variant:
         return MQTT_SETTLE_SECONDS if self.mode == "mqtt" else (self.poll_seconds or 0) + 10
 
 
-VARIANTS = {
+# What the main run covers.
+MAIN_VARIANTS = {
     "mqtt-qos0": Variant("mqtt", unlock_qos=0),
     "mqtt-qos1": Variant("mqtt"),
     **{f"poll-{n}s": Variant("poll", poll_seconds=n) for n in (2, 5, 30, 60)},
     "longpoll": Variant("longpoll"),
 }
+# The keepalive sweep: QoS 1 with other keepalives. The 60 s point is mqtt-qos1 in the main run.
+KEEPALIVE_VARIANTS = {f"mqtt-qos1-ka{n}": Variant("mqtt", keepalive_s=n) for n in (10, 20, 30)}
+VARIANTS = MAIN_VARIANTS | KEEPALIVE_VARIANTS
 
 
 @dataclass(frozen=True)
