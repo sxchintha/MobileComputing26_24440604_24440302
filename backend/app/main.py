@@ -6,7 +6,7 @@ from fastapi import FastAPI
 
 from app.mqtt import Inbox, run_bridge
 from app.reconcile import run_sweeper
-from app.routers import alerts, auth, bikes, geofences, rides
+from app.routers import alerts, auth, bikes, geofences, ops, rides
 
 
 @asynccontextmanager
@@ -28,6 +28,7 @@ app.include_router(bikes.router)
 app.include_router(rides.router)
 app.include_router(geofences.router)
 app.include_router(alerts.router)
+app.include_router(ops.router)
 
 
 @app.get("/health")
