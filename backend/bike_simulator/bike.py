@@ -30,7 +30,7 @@ logger = logging.getLogger(__name__)
 # Far more than can arrive within one command's lifetime; anything older is rejected as expired anyway.
 SEEN_LIMIT = 500
 LOCK_COMMANDS = {MessageType.UNLOCK: LockState.UNLOCKED, MessageType.LOCK: LockState.LOCKED}
-THEFT_COMMANDS = {MessageType.SIREN_ON, MessageType.SIREN_OFF, MessageType.RELEASE}
+THEFT_COMMANDS = {MessageType.SIREN_ON, MessageType.SIREN_OFF, MessageType.RELEASE, MessageType.LOCK_WHEN_STOPPED}
 # Tracking-mode positions kept while offline; older ones are dropped first.
 UPDATE_LIMIT = 200
 
@@ -48,6 +48,7 @@ class SavedState(BaseModel):
     frozen: bool = False
     open_alert_seq: int | None = None
     open_alert_id: int | None = None  # the backend's id for it, learned from ALERT_ACK; RELEASE must name it
+    ride_id: int | None = None  # from the UNLOCK that started the current ride
     pending_alerts: dict[int, str] = {}  # seq -> encoded ALERT, until the backend acknowledges it
 
 
@@ -67,6 +68,11 @@ class Bike:
         self.on_release: Callable[[], None] | None = None
         # Called when the backend's SIREN_ON reports a theft it decided (cloud mode).
         self.on_cloud_theft: Callable[[int], None] | None = None
+        # Called when the lock opens (a ride starts) or closes; and on the backend's LOCK_WHEN_STOPPED.
+        self.on_lock_change: Callable[[LockState], None] | None = None
+        self.on_lock_when_stopped: Callable[[], bool] | None = None
+        # Payload bytes sent, by message type: Experiment 2's telemetry cost.
+        self.sent_bytes: dict[str, int] = {}
         if state_file.exists():
             self.state = SavedState.model_validate_json(state_file.read_bytes())
         else:
@@ -94,9 +100,10 @@ class Bike:
 
     # --- theft detection -------------------------------------------------------------------------
 
-    def raise_alert(self, body: AlertBody) -> Envelope:
-        """Freeze the bike and queue a signed ALERT. It is on disk before it can be sent."""
-        self.state.frozen = True
+    def raise_alert(self, body: AlertBody, freeze: bool = True) -> Envelope:
+        """Queue a signed ALERT, freezing the bike unless told not to (a ride warning). On disk before it is sent."""
+        if freeze:
+            self.state.frozen = True
         message = self._message(MessageType.ALERT, body, keep=lambda m: self._keep_alert(m))
         logger.warning("ALERT %s queued (seq %s)", body.alert_type, message.seq)
         self.outbox_changed.set()
@@ -107,9 +114,20 @@ class Bike:
         self.state.open_alert_seq = message.seq
         self.state.pending_alerts = {**self.state.pending_alerts, message.seq: encode(message).decode()}
 
+    def lock_now(self) -> None:
+        """Escalated ride, bike stopped: close the lock and freeze. The STATE tells the backend to end the ride."""
+        self.state.lock_state = LockState.LOCKED
+        self.state.frozen = True
+        self.updates.append(self.state_message())
+        self.outbox_changed.set()
+        logger.warning("LOCKED at stop (ride %s ended by the system)", self.state.ride_id)
+
     def track(self, body: AlertUpdateBody) -> None:
         self.updates.append(self._message(MessageType.ALERT_UPDATE, body))
         self.outbox_changed.set()
+
+    def count_sent(self, message: Envelope, size: int) -> None:
+        self.sent_bytes[message.type.value] = self.sent_bytes.get(message.type.value, 0) + size
 
     def send_telemetry(self, body: BaseModel) -> None:
         """Cloud mode: queue a batch of sensor samples. Kept with tracking positions while offline."""
@@ -179,7 +197,11 @@ class Bike:
                 changed = self.state.lock_state != target
                 self.state.lock_state = target
                 self.state.last_cmd_msg_id = command.msg_id
+                ride_id = command.body.get("ride_id")
+                self.state.ride_id = ride_id if target == LockState.UNLOCKED and isinstance(ride_id, int) else None
                 status = AckStatus.OK
+                if changed and self.on_lock_change is not None:
+                    self.on_lock_change(target)
             else:
                 status = AckStatus.REJECTED
 
@@ -193,6 +215,11 @@ class Bike:
     def _theft_command(self, command: Envelope) -> AckStatus:
         """SIREN_ON / SIREN_OFF / RELEASE. Already checked: signature, duplicate, expiry."""
         now = time.monotonic()
+        if command.type == MessageType.LOCK_WHEN_STOPPED:
+            # Close the lock at the next stop; never while moving. Only meaningful during a ride.
+            if self.state.lock_state != LockState.UNLOCKED or self.on_lock_when_stopped is None:
+                return AckStatus.REJECTED
+            return AckStatus.OK if self.on_lock_when_stopped() else AckStatus.REJECTED
         if command.type == MessageType.SIREN_OFF:
             self.siren.stop(now, "operator")
             return AckStatus.OK

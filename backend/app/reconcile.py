@@ -116,6 +116,12 @@ async def apply_state(
 
     relocking = await pending_relock(session, bike)
     bike.lock_state = state.lock_state
+    if state.lock_state == LockState.LOCKED and bike.status == "in_ride":
+        from app.alerts import end_ride_on_theft
+
+        if await end_ride_on_theft(session, bike, reported_at):
+            await session.commit()
+            return
     if state.lock_state == LockState.LOCKED and relocking:
         bike.status = "available"
     elif state.last_cmd_msg_id is not None:

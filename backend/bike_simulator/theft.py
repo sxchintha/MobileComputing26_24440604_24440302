@@ -17,14 +17,27 @@ import httpx
 
 from bike_simulator.bike import Bike, now_ms
 from bike_simulator.sensors import Scenario, parked_at
-from protocol.bodies import AlertBody, AlertType, AlertUpdateBody, MotionTelemetryBody
-from theft_detection.detector import ActionKind, Config, Mode, Reason, Sample, State, release, step
+from protocol.bodies import AlertBody, AlertType, AlertUpdateBody, LockState, MotionTelemetryBody
+from theft_detection.detector import (
+    ActionKind,
+    Config,
+    Mode,
+    Reason,
+    Sample,
+    State,
+    end_ride,
+    lock_when_stopped,
+    release,
+    start_ride,
+    step,
+)
 from theft_detection.rules import Fix
 
 logger = logging.getLogger(__name__)
 
 TRACK_SECONDS = 5.0  # tracking-mode position interval
 TRACK_SECONDS_LOW_BATTERY = 30.0
+TRAFFIC_LOG_SECONDS = 5
 REASON_TO_ALERT = {Reason.MOTION_THEFT: AlertType.MOTION_THEFT, Reason.GEOFENCE_EXIT_PARKED: AlertType.GEOFENCE_EXIT_PARKED}
 
 
@@ -37,6 +50,7 @@ class TheftUnit:
     speed: float = 1.0  # replay speed; 1 is real time
     track_seconds: float = TRACK_SECONDS
     mode: str = "edge"  # edge | cloud
+    skip_s: float = 0.0  # samples before this scenario time are fed at once, without waiting (Experiment 2 runs)
     state: State = field(init=False)
     last_fix: Fix | None = field(init=False, default=None)
     last_track: float = field(init=False, default=-1e9)
@@ -48,6 +62,10 @@ class TheftUnit:
         self.bike.theft_enabled = True
         self.bike.on_release = self._released
         self.bike.on_cloud_theft = self._cloud_theft
+        self.bike.on_lock_change = self._lock_changed
+        self.bike.on_lock_when_stopped = self._lock_when_stopped
+        if self.bike.state.lock_state == LockState.UNLOCKED and not self.bike.state.frozen:
+            self.state = start_ride(self.state)
         self.state = State(mode=Mode.SIREN if self.bike.state.frozen else Mode.PARKED_IDLE, anchor=self.home)
 
     # --- one sensor sample ------------------------------------------------------------------------
@@ -57,8 +75,11 @@ class TheftUnit:
         self.t_now = sample.t
         if sample.fix is not None:
             self.last_fix = sample.fix
-        if self.mode == "cloud":
-            self.batch.append(_row(sample))  # streamed even when frozen: the backend tracks the bike from it
+        riding = self.state.mode in (Mode.IN_RIDE, Mode.RIDE_ESCALATION, Mode.LOCK_PENDING)
+        if self.mode == "cloud" and not riding:
+            # Parked: streamed, even when frozen, as the backend tracks the bike from it. In a ride the
+            # service-area escalation always runs on the bike, so the rider is never at the network's mercy.
+            self.batch.append(_row(sample))
             return
         if self.bike.state.frozen:
             return  # already decided; tracking continues on the ticker
@@ -69,12 +90,14 @@ class TheftUnit:
                 self._event("chirp", action.t)
             elif action.kind == ActionKind.THEFT:
                 self._theft(action.reason, action.distance_m, action.t, now)
+            else:
+                self._ride_action(action.kind, action.distance_m, action.t, now)
 
     def _theft(self, reason: Reason | None, distance: float | None, t: float, now: float) -> None:
         started = self.bike.siren.start(now, str(reason))
         self._event("theft", t)
         if self.scenario and self.scenario.theft_start is not None:
-            logger.warning("THEFT decided at %.0f s in %s, %.0f s after the theft started",
+            logger.warning("THEFT decided at %.1f s in %s, %.1f s after the theft started",
                            t, self.scenario.id, t - self.scenario.theft_start)
         fix = self.last_fix
         self.bike.raise_alert(AlertBody(
@@ -88,10 +111,57 @@ class TheftUnit:
             siren_on=started,
         ))
 
+    def _ride_action(self, kind: ActionKind, distance: float | None, t: float, now: float) -> None:
+        fix = self.last_fix
+        if kind == ActionKind.RIDE_WARNING:
+            logger.warning("RIDE left the service area at %.1f s (%.0f m out): rider warned, grace period starts",
+                           t, distance or 0)
+            self.bike.raise_alert(AlertBody(
+                alert_type=AlertType.GEOFENCE_EXIT_RIDE, detected_at=now_ms(), decided_on="edge",
+                rule="geofence", ride_id=self.bike.state.ride_id, lat=fix.lat if fix else None,
+                lon=fix.lon if fix else None, distance_m=round(distance, 1) if distance is not None else None,
+                siren_on=False,
+            ), freeze=False)
+        elif kind == ActionKind.RETURNED:
+            logger.warning("RIDE back inside the service area at %.1f s: escalation stopped", t)
+        elif kind == ActionKind.RIDE_CHIRP:
+            logger.warning("RIDE still outside at %.1f s: chirp", t)
+            self.bike.siren.chirp(now)
+        elif kind == ActionKind.RIDE_SIREN:
+            started = self.bike.siren.start(now, "geofence_exit_ride")
+            logger.warning("RIDE siren at %.1f s; the lock closes at the next stop", t)
+            self._send_position(siren_on=started)
+        elif kind == ActionKind.LOCK_NOW:
+            logger.warning("RIDE stopped at %.1f s: closing the lock", t)
+            self.bike.lock_now()
+            self._send_position(siren_on=self.bike.siren.on)
+        self._event(kind.value, t)
+
+    def _send_position(self, siren_on: bool) -> None:
+        fix, seq = self.last_fix, self.bike.state.open_alert_seq
+        if fix is not None and seq is not None:
+            self.bike.track(AlertUpdateBody(alert_seq=seq, t=now_ms(), lat=fix.lat, lon=fix.lon,
+                                            speed_mps=fix.speed_mps, siren_on=siren_on))
+
+    def _lock_changed(self, lock: LockState) -> None:
+        if lock == LockState.UNLOCKED:
+            self.state = start_ride(self.state)
+            logger.info("ride started: watching the service area")
+        elif self.state.mode in (Mode.IN_RIDE, Mode.RIDE_ESCALATION, Mode.LOCK_PENDING):
+            self.state = end_ride(self.state)  # parked by the rider: watch for theft from here
+
+    def _lock_when_stopped(self) -> bool:
+        if self.state.mode not in (Mode.IN_RIDE, Mode.RIDE_ESCALATION, Mode.LOCK_PENDING):
+            return False
+        if self.state.mode != Mode.LOCK_PENDING:
+            self.state = lock_when_stopped(self.state)
+            logger.warning("LOCK_WHEN_STOPPED from the backend: the lock closes at the next stop")
+        return True
+
     def _cloud_theft(self, alert_id: int) -> None:
         self._event("theft", self.t_now)
         if self.scenario and self.scenario.theft_start is not None:
-            logger.warning("THEFT decided by the backend (alert %s): siren at %.0f s in %s, %.0f s after the theft "
+            logger.warning("THEFT decided by the backend (alert %s): siren at %.1f s in %s, %.1f s after the theft "
                            "started", alert_id, self.t_now, self.scenario.id, self.t_now - self.scenario.theft_start)
 
     def flush(self) -> None:
@@ -135,8 +205,13 @@ class TheftUnit:
             ticker.cancel()
 
     async def _ticker(self) -> None:
+        seconds = 0
         while True:
             self.tick(time.monotonic())
+            seconds += 1
+            if seconds % TRAFFIC_LOG_SECONDS == 0:
+                # Read by experiments/scripts/exp2_live.py: payload bytes sent so far, by message type.
+                logger.info("TRAFFIC %s", json.dumps(self.bike.sent_bytes, sort_keys=True))
             await asyncio.sleep(1)
 
     async def _replay(self) -> None:
@@ -146,10 +221,20 @@ class TheftUnit:
             # No scenario: a quiet parked bike, so heartbeats carry a position.
             self.on_sample(parked_at(self.home, 0.0), time.monotonic())
             return
+        if self.scenario.kind.startswith("ride"):
+            logger.info("waiting for a ride: unlock BIKE-%s in the rider app", self.bike.id)
+            while self.bike.state.lock_state != LockState.UNLOCKED:
+                await asyncio.sleep(0.5)
+            started = loop.time()
         logger.info("replaying %s (%s, %d samples) at %gx", self.scenario.id, self.scenario.label,
                     len(self.scenario.samples), self.speed)
+        if self.skip_s:
+            logger.info("fast-forwarding to %.0f s", self.skip_s)
         for sample in self.scenario.samples:
-            await asyncio.sleep(max(0.0, started + sample.t / self.speed - loop.time()))
+            if sample.t < self.skip_s:
+                self.on_sample(sample, time.monotonic())
+                continue
+            await asyncio.sleep(max(0.0, started + (sample.t - self.skip_s) / self.speed - loop.time()))
             self.on_sample(sample, time.monotonic())
         logger.info("scenario %s finished", self.scenario.id)
 

@@ -60,13 +60,17 @@ async def send_theft_messages(bike: Bike, client: httpx.AsyncClient) -> None:
         now = loop.time()
         if now >= next_resend:
             for alert in bike.pending_alert_messages():
+                bike.count_sent(alert, len(encode(alert)))
                 for reply in await post(client, alert):
                     bike.handle_command(reply)
             next_resend = now + RESEND_SECONDS
         for update in bike.take_updates():
             await post(client, update)
+            bike.count_sent(update, len(encode(update)))
         if now >= next_heartbeat:
-            await post(client, bike.heartbeat_message())
+            heartbeat = bike.heartbeat_message()
+            await post(client, heartbeat)
+            bike.count_sent(heartbeat, len(encode(heartbeat)))
             next_heartbeat = now + HEARTBEAT_SECONDS
         with suppress(TimeoutError):
             await asyncio.wait_for(changed.wait(), 1)

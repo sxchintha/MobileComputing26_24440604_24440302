@@ -1,6 +1,7 @@
-.PHONY: help broker-setup broker-check up sim down ps logs db-reset migrate migration seed api test e2e exp1-smoke exp1 exp1-summary exp1-keepalive exp1-keepalive-summary exp1-clear exp2-data exp2-offline theft-reset bike netem
+.PHONY: help broker-setup broker-check up sim down ps logs db-reset migrate migration seed api test e2e exp1-smoke exp1 exp1-summary exp1-keepalive exp1-keepalive-summary exp1-clear exp2-data exp2-offline exp2-smoke exp2 theft-reset bike netem
 
 BACKEND = cd backend && uv run
+EXP2_LIVE = cd backend && PYTHONPATH=. uv run --with matplotlib python -u ../experiments/scripts/exp2_live.py
 EXP1 = cd backend && PYTHONPATH=. uv run python -u ../experiments/scripts/exp1_unlock.py
 EXP1_SUMMARY = $(BACKEND) python ../experiments/scripts/exp1_summary.py
 EXP1_TRAFFIC = $(BACKEND) python ../experiments/scripts/exp1_traffic.py
@@ -147,6 +148,12 @@ bike: ## Run one simulated bike on the host: make bike id=B001 mode=longpoll [sc
 	@test -n "$(id)" || (echo 'usage: make bike id=B001 [mode=mqtt|poll|longpoll] [interval=5]' && exit 1)
 	$(BACKEND) python -m app.set_mode $(id) $(mode)
 	key=$$($(DERIVE_BIKE_KEY) $(id)) && cd backend && BIKE_ID=$(id) BIKE_KEY="$$key" BIKE_MODE=$(mode) BIKE_POLL_SECONDS=$(interval) $(THEFT_ENV) $(HOST_SECURITY_ENV) uv run python -m bike_simulator
+
+exp2-smoke: ## Experiment 2 live, short: one theft, edge and cloud, good4g and outage (about 8 min; needs make sim)
+	$(EXP2_LIVE) --smoke
+
+exp2: ## Experiment 2 live: 5 carried + 5 towed thefts x edge/cloud x 4 profiles, plus idle bytes (about 2.5 h; needs make sim)
+	$(EXP2_LIVE)
 
 theft-reset: ## Development: close B001's theft alerts, unfreeze it and clear the Docker bike's saved state
 	$(BACKEND) python -m app.theft_reset B001

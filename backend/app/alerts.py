@@ -14,8 +14,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.commands import add_command, from_ms, to_ms
 from app.config import settings
 from app.db import SessionLocal
-from app.models import OPEN_ALERT_STATUSES, Alert, AlertPosition, AuditLog, Bike
-from app.park import release_spots
+from app.models import OPEN_ALERT_STATUSES, Alert, AlertPosition, AuditLog, Bike, Ride
+from app.park import charge, release_spots
 from app.reconcile import lock_bike_row
 from protocol.bodies import AlertAckBody, AlertBody, AlertType, AlertUpdateBody, HealthBody
 from protocol.envelope import Envelope, MessageType, derive_bike_key, sign
@@ -69,8 +69,12 @@ async def record_update(session: AsyncSession, bike_code: str, body: AlertUpdate
         await session.commit()
         return
     session.add(AlertPosition(alert_id=alert.id, t=from_ms(body.t), lat=body.lat, lon=body.lon, speed_mps=body.speed_mps))
+    escalated = body.siren_on and not alert.siren_on
     alert.siren_on = body.siren_on
     bike.last_lat, bike.last_lon, bike.last_fix_at = body.lat, body.lon, from_ms(body.t)
+    if escalated and alert.type == AlertType.GEOFENCE_EXIT_RIDE and bike.status == "in_ride":
+        # The ride escalated to the siren: the backend confirms "lock at the next stop" with a signed command.
+        add_command(session, bike, alert.ride_id, MessageType.LOCK_WHEN_STOPPED, datetime.now(UTC), alert_id=alert.id)
     await session.commit()
 
 
@@ -194,3 +198,26 @@ async def operator_action(
     await session.commit()
     logger.warning("operator %s: %s alert %s on bike %s", operator_id, action, alert.id, bike.lock_id)
     return alert
+
+
+async def end_ride_on_theft(session: AsyncSession, bike: Bike, locked_at: datetime) -> bool:
+    """The bike closed its lock at a stop after leaving the service area: end the ride for the system.
+
+    Called with the bike row held, when a bike in a ride reports its lock closed. Returns False if no ride
+    escalation is open for it (a normal park is handled by the unlock feature).
+    """
+    alert = await session.scalar(
+        select(Alert).where(Alert.bike_id == bike.id, Alert.type == AlertType.GEOFENCE_EXIT_RIDE.value,
+                            Alert.status.in_(OPEN_ALERT_STATUSES)).order_by(Alert.id.desc())
+    )
+    if alert is None or alert.ride_id is None:
+        return False
+    ride = await session.get(Ride, alert.ride_id)
+    if ride is None or ride.status != "active":
+        return False
+    ride.status, ride.ended_at = "ended", locked_at
+    ride.end_reason, ride.flagged_for_review = "system_theft", True
+    await charge(session, ride, locked_at)  # the fare so far; any penalty is the operator's decision
+    bike.status = "frozen"
+    logger.warning("ride %s ended by the system: bike %s locked outside the service area", ride.id, bike.lock_id)
+    return True
