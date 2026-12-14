@@ -1,4 +1,4 @@
-# Theft Detection: Viva and Demo Guide
+# Theft Detection: Use Cases, Demo and Viva Guide
 
 What to show for RQ2 (theft detection and the service-area geofence), in what order, and which numbers to quote. Details: [theft-detection-implementation.md](theft-detection-implementation.md); manual checks: [theft-detection-test-cases.md](theft-detection-test-cases.md).
 
