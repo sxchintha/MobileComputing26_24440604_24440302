@@ -35,23 +35,47 @@ def from_ms(ms: int) -> datetime:
     return datetime.fromtimestamp(ms / 1000, UTC)
 
 
+# Every type the outbox sends. ALERT_ACK is not in the outbox: it is a direct reply to an ALERT.
+COMMAND_TYPES = (
+    MessageType.UNLOCK,
+    MessageType.LOCK,
+    MessageType.SIREN_ON,
+    MessageType.SIREN_OFF,
+    MessageType.RELEASE,
+    MessageType.LOCK_WHEN_STOPPED,
+)
+
+
 def add_command(
-    session: AsyncSession, bike: Bike, ride_id: int, type: MessageType, now: datetime
-) -> None:
-    session.add(
-        Command(
-            bike_id=bike.id,
-            ride_id=ride_id,
-            type=type,
-            mode=bike.delivery_mode,
-            issued_at=now,
-            expires_at=now + timedelta(seconds=settings.command_ttl_seconds),
-        )
+    session: AsyncSession,
+    bike: Bike,
+    ride_id: int | None,
+    type: MessageType,
+    now: datetime,
+    alert_id: int | None = None,
+) -> Command:
+    command = Command(
+        bike_id=bike.id,
+        ride_id=ride_id,
+        alert_id=alert_id,
+        type=type,
+        mode=bike.delivery_mode,
+        issued_at=now,
+        expires_at=now + timedelta(seconds=settings.command_ttl_seconds),
     )
+    session.add(command)
+    return command
+
+
+def command_body(command: Command) -> dict:
+    """Lock commands name their ride; theft commands name their alert."""
+    if command.type in (MessageType.UNLOCK, MessageType.LOCK):
+        return {"ride_id": command.ride_id}
+    return {"alert_id": command.alert_id, "ride_id": command.ride_id}
 
 
 def build_envelope(command: Command, bike_code: str) -> Envelope:
-    """The message for an UNLOCK or LOCK command."""
+    """The signed message for a queued command."""
     message = Envelope(
         msg_id=command.cmd_id,
         bike_id=bike_code,
@@ -59,7 +83,7 @@ def build_envelope(command: Command, bike_code: str) -> Envelope:
         type=MessageType(command.type),
         issued_at=to_ms(command.issued_at),
         expires_at=to_ms(command.expires_at),
-        body={"ride_id": command.ride_id},
+        body=command_body(command),
     )
     if not settings.command_signing:
         return message

@@ -16,7 +16,7 @@ import httpx
 from bike_simulator.bike import Bike, now_ms
 from bike_simulator.sensors import Scenario, parked_at
 from protocol.bodies import AlertBody, AlertType, AlertUpdateBody
-from theft_detection.detector import ActionKind, Config, Mode, Reason, Sample, State, step
+from theft_detection.detector import ActionKind, Config, Mode, Reason, Sample, State, release, step
 from theft_detection.rules import Fix
 
 logger = logging.getLogger(__name__)
@@ -41,6 +41,7 @@ class TheftUnit:
 
     def __post_init__(self) -> None:
         self.bike.theft_enabled = True
+        self.bike.on_release = self._released
         self.state = State(mode=Mode.SIREN if self.bike.state.frozen else Mode.PARKED_IDLE, anchor=self.home)
 
     # --- one sensor sample ------------------------------------------------------------------------
@@ -76,6 +77,11 @@ class TheftUnit:
             distance_m=round(distance, 1) if distance is not None else None,
             siren_on=started,
         ))
+
+    def _released(self) -> None:
+        anchor = self.last_fix.point if self.last_fix else self.home
+        self.state = release(self.state, anchor)
+        self._event("released", self.events[-1][1] if self.events else 0.0)
 
     def _event(self, name: str, t: float) -> None:
         self.events.append((name, t))

@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response,
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import select
 
-from app.commands import build_envelope, new_command
+from app.commands import COMMAND_TYPES, build_envelope, new_command
 from app.config import settings
 from app.db import SessionLocal
 from app.models import Bike, Command
@@ -41,7 +41,7 @@ async def take_pending(bike_code: str) -> list[bytes]:
             .where(
                 Bike.lock_id == bike_code,
                 Command.mode.in_(("poll", "longpoll")),
-                Command.type.in_((MessageType.UNLOCK, MessageType.LOCK)),
+                Command.type.in_(COMMAND_TYPES),
                 Command.acked_at.is_(None),
                 Command.expires_at > now,
             )

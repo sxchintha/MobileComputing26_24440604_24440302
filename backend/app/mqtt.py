@@ -11,7 +11,7 @@ from pydantic import ValidationError
 from sqlalchemy import select
 
 from app.alerts import alert_ack, apply_health, record_alert, record_update
-from app.commands import build_envelope, from_ms, new_command
+from app.commands import COMMAND_TYPES, build_envelope, from_ms, new_command
 from app.config import settings
 from app.db import SessionLocal
 from app.models import Bike, Command
@@ -118,7 +118,7 @@ async def dispatch_pending(publish: Publish) -> None:
             .join(Bike, Bike.id == Command.bike_id)
             .where(
                 Command.mode == "mqtt",
-                Command.type.in_((MessageType.UNLOCK, MessageType.LOCK)),
+                Command.type.in_(COMMAND_TYPES),
                 Command.delivered_at.is_(None),
                 Command.acked_at.is_(None),
                 Command.expires_at > datetime.now(UTC),

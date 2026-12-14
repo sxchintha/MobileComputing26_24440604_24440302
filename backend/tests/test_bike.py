@@ -105,7 +105,7 @@ def test_forged_command_does_not_use_up_the_genuine_id(bike):
 
 
 def test_commands_not_built_yet_are_rejected(bike):
-    assert ack_of(handle(bike, command(MessageType.SIREN_ON))).status == AckStatus.REJECTED
+    assert ack_of(handle(bike, command(MessageType.LOCK_WHEN_STOPPED))).status == AckStatus.REJECTED
     assert handle(bike, command(MessageType.ALERT_ACK)) == []
 
 
