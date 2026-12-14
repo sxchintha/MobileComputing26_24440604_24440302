@@ -16,6 +16,7 @@ class MeOut(BaseModel):
     email: str
     wallet_cents: int
     active_package: str | None
+    role: str = "rider"
 
 
 class UnlockIn(BaseModel):
@@ -36,3 +37,10 @@ class RideOut(BaseModel):
     started_at: datetime | None
     ended_at: datetime | None
     fare_cents: int | None
+
+
+class GeofenceOut(BaseModel):
+    version: int
+    name: str
+    polygon: list[list[float]]  # [[lat, lon], ...]
+    margin_m: float

@@ -115,11 +115,20 @@ Run from the repository root. `make exp2-data` downloads about 120 MB on its fir
 
 ## Stage 3: Database and geofence API
 
-| ID | Scenario | Steps | Expected | Result |
-| --- | --- | --- | --- | --- |
-| TD-40 | Migration and seed | `make migrate seed` | Succeeds; one active geofence and one operator user exist | |
-| TD-41 | Geofence API | `curl localhost:8000/geofences/active` | Version and polygon returned | |
-| TD-42 | Role in the login token | Sign in as rider and as operator; decode both tokens | Role claim is `rider` and `operator` | |
+Run from the repository root with the stack up (`make up`). Automated tests are in `backend/tests/test_geofence.py`.
+
+| ID | Scenario | Steps | Expected | Automated test | Result |
+| --- | --- | --- | --- | --- | --- |
+| TD-40 | Migration and seed | `make migrate seed` | Succeeds. On a database seeded before: "added the operator and service area" | – | Pass 2026-12-14 |
+| TD-41 | Migration round trip | `cd backend && uv run alembic downgrade -1 && uv run alembic upgrade head && uv run alembic check` | Both directions run; "No new upgrade operations detected" | – | Pass 2026-12-14 |
+| TD-42 | Geofence API | `curl localhost:8000/geofences/active` | Version 1, "Colombo central", 5 corners, margin 15 | `test_active_geofence`, `test_geofence_needs_no_login` | Pass 2026-12-14 |
+| TD-43 | Spots well inside the area | Automated | Every seeded spot is more than 100 m inside the boundary | `test_every_spot_is_well_inside_the_service_area` | Pass 2026-12-14 |
+| TD-44 | No active area | Automated | 404 `no_active_geofence` | `test_no_active_geofence_is_404` | Pass 2026-12-14 |
+| TD-45 | One active area only | Automated | A second active version is refused by the database | `test_only_one_geofence_can_be_active` | Pass 2026-12-14 |
+| TD-46 | Role in the login token | Sign in as `rider1@example.com` / `rider-pass` and as `operator@example.com` / `operator-pass`; decode the token's middle part | Role claim `rider` and `operator`; `GET /me` shows the same role | `test_token_carries_role` | Pass 2026-12-14 |
+| TD-47 | Operator check | Automated | Operator passes; rider gets 403 `operator_only` | `test_require_operator` | Pass 2026-12-14 |
+| TD-48 | Frozen bike can't be rented | Set B001's status to `frozen`; unlock it as rider1 | 409 `bike_unavailable` | `test_frozen_bike_cannot_be_rented` | Pass 2026-12-14 |
+| TD-49 | Existing tests unaffected | `TEST_POSTGRES_PORT=5433 make test` | All tests pass (189) | – | Pass 2026-12-14 |
 
 ## Stage 4: Edge detection, siren, alert and freeze
 
