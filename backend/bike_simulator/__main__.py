@@ -47,6 +47,8 @@ class BikeSettings(BaseSettings):
     scenario: str = ""
     scenario_dir: Path = Path(__file__).resolve().parents[2] / "experiments" / "data" / "exp2" / "scenarios"
     scenario_speed: float = Field(1.0, gt=0)
+    # Experiment 2: feed the scenario up to this time at once, then replay in real time.
+    scenario_skip: float = Field(0.0, ge=0)
     # Where the bike is parked: Spot 1 by default, where B001 is seeded.
     home_lat: float = 6.90229808309589
     home_lon: float = 79.8611393067421
@@ -97,10 +99,12 @@ def theft_unit(bike: Bike, settings: BikeSettings, state_file: Path) -> TheftUni
     area, margin = load_area(settings.api_url, state_file.with_suffix(".area.json"), settings.api_ca or None)
     config = Config(rule=Rule(settings.detection_rule), service_area=area,
                     **({"geofence_margin_m": margin} if margin is not None else {}))
-    scenario = sensors.load(settings.scenario, settings.scenario_dir, home) if settings.scenario else None
+    centre = (sum(p[0] for p in area) / len(area), sum(p[1] for p in area) / len(area)) if area else None
+    scenario = sensors.load(settings.scenario, settings.scenario_dir, home, centre) if settings.scenario else None
     logging.getLogger(__name__).info("theft detection on: %s, rule %s, scenario %s", settings.detection_mode,
                                      settings.detection_rule, scenario.id if scenario else "none")
-    return TheftUnit(bike, config, home, scenario, settings.scenario_speed, mode=settings.detection_mode)
+    return TheftUnit(bike, config, home, scenario, settings.scenario_speed, mode=settings.detection_mode,
+                     skip_s=settings.scenario_skip)
 
 
 if __name__ == "__main__":

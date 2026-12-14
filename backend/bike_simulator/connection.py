@@ -94,11 +94,15 @@ async def send_theft_messages(bike: Bike, client: aiomqtt.Client) -> None:
         if now >= next_resend:
             for alert in bike.pending_alert_messages():
                 await publish(client, alert)
+                bike.count_sent(alert, len(encode(alert)))
             next_resend = now + RESEND_SECONDS
         for update in bike.take_updates():
             await publish(client, update)
+            bike.count_sent(update, len(encode(update)))
         if now >= next_heartbeat:
-            await publish(client, bike.heartbeat_message())
+            heartbeat = bike.heartbeat_message()
+            await publish(client, heartbeat)
+            bike.count_sent(heartbeat, len(encode(heartbeat)))
             next_heartbeat = now + HEARTBEAT_SECONDS
         with suppress(TimeoutError):
             await asyncio.wait_for(changed.wait(), 1)

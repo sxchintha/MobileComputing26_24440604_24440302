@@ -37,6 +37,7 @@ REASON_TO_ALERT = {Reason.MOTION_THEFT: AlertType.MOTION_THEFT, Reason.GEOFENCE_
 class _BikeWatch:
     state: State
     last_track_t: float = -1e9
+    last_t: float = -1e9  # the bike's sensor clock; going backwards means the bike restarted
 
 
 @dataclass
@@ -71,6 +72,8 @@ class CloudDetector:
             await session.commit()
             return None
         watch = self.watches.get(bike_code)
+        if watch is not None and samples[0].t < watch.last_t - 1:
+            watch = None  # the bike restarted: watch it afresh from its parked position
         if watch is None:
             anchor = (bike.last_lat, bike.last_lon) if bike.last_lat is not None else None
             first_fix = next((s.fix for s in samples if s.fix), None)
@@ -105,6 +108,7 @@ class CloudDetector:
                     open_alert = await self._theft(session, bike, action.reason, action.distance_m, sample, config, now)
                     raised = open_alert.id
                     watch.last_track_t = sample.t
+        watch.last_t = samples[-1].t
         await session.commit()
         return raised
 

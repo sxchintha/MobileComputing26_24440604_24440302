@@ -1,0 +1,5 @@
+kind,mode,profile,runs,detected,median_time_to_siren_s,max_time_to_siren_s,siren_during_outage,alerts_stored,median_alert_delay_s
+theft_carry,cloud,good4g,1,1,10.0,10.0,,1,
+theft_carry,cloud,outage,1,1,78.0,78.0,0/1,1,
+theft_carry,edge,good4g,1,1,10.0,10.0,,1,0.1
+theft_carry,edge,outage,1,1,10.0,10.0,1/1,1,39.7

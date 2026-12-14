@@ -1,0 +1,7 @@
+at,scenario,kind,mode,profile,detected,time_to_siren_s,siren_during_outage,alert_stored,alert_delay_s,decided_on,bytes,idle_s
+2026-12-14T19:52:37+00:00,theft_carry_001,theft_carry,edge,good4g,True,10.0,,True,0.05,edge,"{""ALERT"": 826, ""ALERT_UPDATE"": 356, ""HEARTBEAT"": 376}",
+2026-12-14T19:53:12+00:00,theft_carry_001,theft_carry,cloud,good4g,True,10.0,,True,,cloud,"{""HEARTBEAT"": 376, ""MOTION_TELEMETRY"": 11240}",
+2026-12-14T19:54:27+00:00,theft_carry_001,theft_carry,edge,outage,True,10.0,True,True,39.74,edge,"{""HEARTBEAT"": 376}",
+2026-12-14T19:56:12+00:00,theft_carry_001,theft_carry,cloud,outage,True,78.0,False,True,,cloud,"{""HEARTBEAT"": 752, ""MOTION_TELEMETRY"": 32526}",
+2026-12-14T19:56:48+00:00,drift_only_001,idle,edge,good4g,,,,,,,"{""HEARTBEAT"": 376}",30
+2026-12-14T19:57:22+00:00,drift_only_001,idle,cloud,good4g,,,,,,,"{""HEARTBEAT"": 376, ""MOTION_TELEMETRY"": 8524}",30

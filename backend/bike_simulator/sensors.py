@@ -5,6 +5,7 @@ position lands on this bike's own parking spot, keeping the drift, motion and ti
 """
 
 import csv
+import json
 import statistics
 from dataclasses import dataclass
 from pathlib import Path
@@ -15,7 +16,7 @@ from theft_detection.rules import AccelWindow, Fix
 ANCHOR_FIXES = 10
 # Short names for the demo; any scenario id from index.csv also works.
 ALIASES = {"theft": "theft_carry_001", "tow": "tow_out_001", "knock": "knock_001", "wind": "wind_001",
-           "jump": "multipath_001", "drift": "drift_only_001", "ride_out": "ride_exit_001"}
+           "jump": "multipath_001", "drift": "drift_only_001", "ride_out": "ride_exit_001", "ride_in": "ride_inside_001"}
 
 
 @dataclass(frozen=True)
@@ -34,7 +35,9 @@ def find(name: str, folder: Path) -> Path:
     return path
 
 
-def load(name: str, folder: Path, home: tuple[float, float]) -> Scenario:
+def load(name: str, folder: Path, home: tuple[float, float], centre: tuple[float, float] | None = None) -> Scenario:
+    """A scenario moved onto this bike. Parked scenarios start at `home`; ride scenarios keep their path relative
+    to the test area they were composed in (area.json), centred on `centre`, the service area's middle."""
     path = find(name, folder)
     meta = {}
     index = folder / "index.csv"
@@ -43,8 +46,13 @@ def load(name: str, folder: Path, home: tuple[float, float]) -> Scenario:
             meta = next((row for row in csv.DictReader(f) if row["id"] == path.stem), {})
     rows = list(csv.DictReader(open(path)))
     first = rows[:ANCHOR_FIXES]
-    shift_lat = home[0] - statistics.median(float(r["lat"]) for r in first)
-    shift_lon = home[1] - statistics.median(float(r["lon"]) for r in first)
+    area_file = folder / "area.json"
+    if meta.get("kind", "").startswith("ride") and centre is not None and area_file.exists():
+        origin = json.loads(area_file.read_text())["home"]
+        shift_lat, shift_lon = centre[0] - origin[0], centre[1] - origin[1]
+    else:
+        shift_lat = home[0] - statistics.median(float(r["lat"]) for r in first)
+        shift_lon = home[1] - statistics.median(float(r["lon"]) for r in first)
     samples = []
     for r in rows:
         t = float(r["t"])
