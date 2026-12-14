@@ -165,6 +165,8 @@ class Command(Base):
     cmd_id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     bike_id: Mapped[int] = mapped_column(ForeignKey("bikes.id"))
     ride_id: Mapped[int | None] = mapped_column(ForeignKey("rides.id"))
+    # The theft alert a SIREN_ON, SIREN_OFF or RELEASE belongs to.
+    alert_id: Mapped[int | None] = mapped_column(ForeignKey("alerts.id"))
     type: Mapped[str]
     mode: Mapped[str]
     issued_at: Mapped[datetime]

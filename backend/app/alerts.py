@@ -11,10 +11,10 @@ from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.commands import from_ms, to_ms
+from app.commands import add_command, from_ms, to_ms
 from app.config import settings
 from app.db import SessionLocal
-from app.models import OPEN_ALERT_STATUSES, Alert, AlertPosition, Bike
+from app.models import OPEN_ALERT_STATUSES, Alert, AlertPosition, AuditLog, Bike
 from app.park import release_spots
 from app.reconcile import lock_bike_row
 from protocol.bodies import AlertAckBody, AlertBody, AlertType, AlertUpdateBody, HealthBody
@@ -130,3 +130,67 @@ async def raise_contact_lost(now: datetime) -> None:
                                   detected_at=bike.last_heartbeat_at, received_at=now, lat=bike.last_lat, lon=bike.last_lon))
                 logger.warning("contact lost with bike %s (no heartbeat since %s)", bike_code, bike.last_heartbeat_at)
             await session.commit()
+
+
+async def has_open_freezing_alert(session: AsyncSession, bike_id: int) -> bool:
+    return (
+        await session.scalar(
+            select(Alert.id).where(
+                Alert.bike_id == bike_id,
+                Alert.type.in_([t.value for t in FREEZING]),
+                Alert.status.in_(OPEN_ALERT_STATUSES),
+            )
+        )
+    ) is not None
+
+
+# --- operator actions ---------------------------------------------------------------------------------
+
+class AlertNotFound(Exception):
+    pass
+
+
+class AlertClosed(Exception):
+    pass
+
+
+# Action -> the alert's new status.
+ACTION_STATUS = {"silence": "silenced", "resolve": "resolved", "false_alarm": "false_alarm", "release": "resolved"}
+
+
+async def operator_action(
+    session: AsyncSession, alert_id: int, action: str, operator_id: int, reason: str | None, now: datetime
+) -> Alert:
+    """Apply an operator's decision and queue the signed commands that carry it to the bike.
+
+    - silence: SIREN_OFF. The bike stays frozen and keeps tracking.
+    - resolve / false_alarm: the alert is closed and the bike gets RELEASE (unfreeze, siren off). It becomes
+      available again when the bike acknowledges the RELEASE.
+    - release: as resolve, then UNLOCK, so a recovery team can take the bike. The bike goes to maintenance.
+    Every action is written to the audit log.
+    """
+    alert = await session.get(Alert, alert_id)
+    if alert is None:
+        raise AlertNotFound
+    bike = await session.scalar(select(Bike).where(Bike.id == alert.bike_id).with_for_update())
+    assert bike is not None
+    await session.refresh(alert, with_for_update=True)
+    if alert.status not in OPEN_ALERT_STATUSES or (action == "silence" and alert.status != "open"):
+        raise AlertClosed
+
+    alert.status = ACTION_STATUS[action]
+    freezing = alert.type in {t.value for t in FREEZING} or bike.status == "frozen"
+    if action == "silence":
+        add_command(session, bike, alert.ride_id, MessageType.SIREN_OFF, now, alert_id=alert.id)
+    else:
+        alert.closed_at, alert.closed_by = now, operator_id
+        if freezing or alert.siren_on:
+            add_command(session, bike, alert.ride_id, MessageType.RELEASE, now, alert_id=alert.id)
+        if action == "release":
+            bike.status = "maintenance"
+            # Sent after the RELEASE: a frozen bike refuses UNLOCK.
+            add_command(session, bike, None, MessageType.UNLOCK, now + timedelta(milliseconds=1))
+    session.add(AuditLog(user_id=operator_id, action=action, alert_id=alert.id, bike_id=bike.id, reason=reason))
+    await session.commit()
+    logger.warning("operator %s: %s alert %s on bike %s", operator_id, action, alert.id, bike.lock_id)
+    return alert

@@ -150,14 +150,21 @@ Run from the repository root with the Docker stack. Watch the bike with `docker 
 
 ## Stage 5: Operator actions
 
-| ID | Scenario | Steps | Expected | Result |
-| --- | --- | --- | --- | --- |
-| TD-60 | Silence | `POST /alerts/{id}/silence` with an operator token | Bike log: siren off. Command row acked | |
-| TD-61 | Rider can't act on alerts | Same call with a rider token | 403 | |
-| TD-62 | No token | Same call with no token | 401 | |
-| TD-63 | Resolve | `POST /alerts/{id}/resolve` | B001 can be unlocked from the app again | |
-| TD-64 | Release needs a reason | `POST /alerts/{id}/release` with no reason | Rejected | |
-| TD-65 | Release for the wrong alert | Send `RELEASE` with a different `alert_id` | Bike ignores it and stays frozen | |
+Operator: `operator@example.com` / `operator-pass`. Get a token with `POST /auth/login`, or use the API docs at `localhost:8000/docs` (Authorize button). Automated tests are in `backend/tests/test_theft_operator.py`.
+
+| ID | Scenario | Steps | Expected | Automated test | Result |
+| --- | --- | --- | --- | --- | --- |
+| TD-60 | Operator lists open alerts | After TD-50, `GET /alerts` as operator | The B001 `motion_theft` alert, `open`, siren on | `test_operator_lists_open_alerts` | Pass 2026-12-15 |
+| TD-61 | Only operators can act | `POST /alerts/{id}/silence` with no token, then with a rider token | 401, then 403 | `test_alerts_need_the_operator_role` | Pass 2026-12-15 |
+| TD-62 | Silence | `POST /alerts/{id}/silence` | Alert `silenced`; bike log `SIREN OFF (operator)`; command `SIREN_OFF` acked `ok`; B001 still `frozen`; audit row `silence` | `test_silence_queues_siren_off_and_is_audited`, `test_siren_off_ack_is_recorded`, `test_theft_commands_go_out_over_mqtt` | Pass 2026-12-15 (live) |
+| TD-63 | Resolve | `POST /alerts/{id}/resolve`, then scan BIKE-B001 as rider1 | Bike log `RELEASED by operator`; B001 `available`; unlock returns 201 | `test_resolve_unfreezes_the_bike_once_it_acknowledges_the_release` | Pass 2026-12-15 (live) |
+| TD-64 | False alarm | `POST /alerts/{id}/false-alarm` | Alert `false_alarm`; B001 `available` | `test_false_alarm_is_recorded_as_such` | Pass 2026-12-15 |
+| TD-65 | Release for recovery | `POST /alerts/{id}/release` without a reason, then with `{"reason":"recovery team"}` | 422, then RELEASE + UNLOCK: lock open, B001 `maintenance`, audit row with the reason | `test_release_needs_a_reason_and_opens_the_lock` | Pass 2026-12-15 |
+| TD-66 | Closed or unknown alert | Act on a resolved alert; on id 9999 | 409 `alert_not_open`; 404 | `test_closed_or_missing_alerts_are_refused` | Pass 2026-12-15 |
+| TD-67 | Wrong or forged RELEASE | Automated: RELEASE naming another alert; unsigned RELEASE | `rejected`; `bad_sig`; bike stays frozen | `test_release_for_another_alert_is_refused`, `test_unsigned_release_is_refused` | Pass 2026-12-15 |
+| TD-68 | Second open theft alert | Automated: two alerts, resolve one | Bike stays `frozen` | `test_another_open_theft_alert_keeps_the_bike_frozen` | Pass 2026-12-15 |
+| TD-69 | Polling bike | Automated: B001 in poll mode, resolve | RELEASE handed out by `GET /bikes/B001/commands` | `test_theft_commands_go_to_polling_bikes` | Pass 2026-12-15 |
+| TD-69b | Release re-arms detection | Automated | Detector back to `PARKED_IDLE` at the bike's position | `test_release_rearms_detection` | Pass 2026-12-15 |
 
 ## Stage 6: Cloud detection
 

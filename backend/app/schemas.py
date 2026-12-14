@@ -44,3 +44,24 @@ class GeofenceOut(BaseModel):
     name: str
     polygon: list[list[float]]  # [[lat, lon], ...]
     margin_m: float
+
+
+class AlertActionIn(BaseModel):
+    reason: str | None = None
+
+
+class AlertOut(BaseModel):
+    id: int
+    bike: str  # the bike's code, e.g. B001
+    type: str
+    status: str
+    decided_on: str
+    rule: str | None
+    ride_id: int | None
+    detected_at: datetime
+    received_at: datetime
+    lat: float | None
+    lon: float | None
+    distance_m: float | None
+    siren_on: bool
+    closed_at: datetime | None

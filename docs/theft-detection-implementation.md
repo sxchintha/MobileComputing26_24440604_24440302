@@ -148,14 +148,27 @@ Implementation of the theft detection feature: RQ2 and the service-area geofence
 ## Stage 5: Operator actions
 
 **Build:**
-- **REST endpoints** (operator role): `POST /alerts/{id}/silence`, `/resolve`, `/false-alarm`, and `/release` (reason required). Each writes `audit_log` and queues `SIREN_OFF` or `RELEASE` through `add_command`.
-- **Delivery:** `dispatch_pending` and `take_pending` include these command types, and `build_envelope` gives each type its body.
-- **Bike:** handles `SIREN_OFF`, and handles `RELEASE` only when its `alert_id` matches the open alert.
+- **API** ([backend/app/routers/alerts.py](../backend/app/routers/alerts.py)), operator role only (401 without a token, 403 for a rider):
+
+  | Endpoint | Alert becomes | Sent to the bike | Bike status |
+  | --- | --- | --- | --- |
+  | `GET /alerts?state=open\|all` | – | – | – |
+  | `POST /alerts/{id}/silence` | `silenced` | `SIREN_OFF` | stays `frozen`; tracking continues |
+  | `POST /alerts/{id}/resolve` | `resolved` | `RELEASE` | `available` once the bike acks the RELEASE |
+  | `POST /alerts/{id}/false-alarm` | `false_alarm` | `RELEASE` | as resolve; counted as a false alarm |
+  | `POST /alerts/{id}/release` (`{"reason": ...}` required) | `resolved` | `RELEASE`, then `UNLOCK` | `maintenance` (recovery team takes it) |
+
+  A closed alert returns 409 `alert_not_open`; an unknown one 404. Every action writes `audit_log` (operator, action, alert, bike, reason).
+- **Commands:** queued through the existing `commands` outbox with a new `commands.alert_id` column (migration `c7d2e4a91b05`). The signed body is `{"alert_id", "ride_id"}`. `dispatch_pending` (MQTT) and `take_pending` (polling) now send every outbox type (`COMMAND_TYPES`). Unacknowledged commands expire after the normal command TTL (30 s); the operator repeats the action if the bike was offline.
+- **Bike:** handles `SIREN_OFF`, `SIREN_ON` (still bound by the siren's own limits) and `RELEASE`. RELEASE is accepted only when it is signed and names the alert the bike has open (learned from `ALERT_ACK`); it stops the siren, unfreezes the bike and re-arms detection from the bike's current position.
+- **Backend on RELEASE ack:** a `frozen` bike becomes `available`, unless another theft alert on it is still open.
+- **Development:** `make theft-reset` also ends any open test ride on B001 (no fare).
 
 **Check:**
-- Silence as the operator: the bike log shows the siren off, and the command row is acked.
-- The same call with a rider token returns 403; with no token, 401.
-- After resolve, B001 unlocks again from the app.
+- `make sim scenario=theft speed=4`; sign in as `operator@example.com` / `operator-pass`; `GET /alerts` lists the alert.
+- Silence: bike log `SIREN OFF (operator)`; the command row is acked `ok`.
+- The same call with a rider token returns 403.
+- Resolve: bike log `RELEASED by operator`; B001 is `available`; the rider can unlock it again.
 
 ## Stage 6: Cloud detection
 

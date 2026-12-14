@@ -98,6 +98,12 @@ async def apply_ack(session: AsyncSession, bike_code: str, ack: AckBody, now: da
             await release_spots(session, bike.id)  # rejected, so the rider can try again at once
     elif first and relocking and command.ride_id == relocking.ride_id and ack.state == LockState.LOCKED:
         bike.status = "available"
+    elif first and command.type == MessageType.RELEASE and ack.status == AckStatus.OK and bike.status == "frozen":
+        # The bike has unfrozen itself. Another open theft alert keeps it frozen here too.
+        from app.alerts import has_open_freezing_alert
+
+        if not await has_open_freezing_alert(session, bike.id):
+            bike.status = "available"
     await session.commit()
 
 

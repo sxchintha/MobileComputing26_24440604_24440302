@@ -6,6 +6,7 @@ import os
 import time
 import uuid
 from collections import deque
+from collections.abc import Callable
 from pathlib import Path
 
 from pydantic import BaseModel, ValidationError
@@ -29,6 +30,7 @@ logger = logging.getLogger(__name__)
 # Far more than can arrive within one command's lifetime; anything older is rejected as expired anyway.
 SEEN_LIMIT = 500
 LOCK_COMMANDS = {MessageType.UNLOCK: LockState.UNLOCKED, MessageType.LOCK: LockState.LOCKED}
+THEFT_COMMANDS = {MessageType.SIREN_ON, MessageType.SIREN_OFF, MessageType.RELEASE}
 # Tracking-mode positions kept while offline; older ones are dropped first.
 UPDATE_LIMIT = 200
 
@@ -45,6 +47,7 @@ class SavedState(BaseModel):
     # Theft detection. Saved so a reboot keeps the bike frozen and keeps resending unacknowledged alerts.
     frozen: bool = False
     open_alert_seq: int | None = None
+    open_alert_id: int | None = None  # the backend's id for it, learned from ALERT_ACK; RELEASE must name it
     pending_alerts: dict[int, str] = {}  # seq -> encoded ALERT, until the backend acknowledges it
 
 
@@ -60,6 +63,8 @@ class Bike:
         self.theft_enabled = False
         self.updates: deque[Envelope] = deque(maxlen=UPDATE_LIMIT)
         self.outbox_changed = asyncio.Event()
+        # Called after an operator's RELEASE, so detection watches the bike again from where it is.
+        self.on_release: Callable[[], None] | None = None
         if state_file.exists():
             self.state = SavedState.model_validate_json(state_file.read_bytes())
         else:
@@ -121,6 +126,9 @@ class Bike:
         except ValidationError:
             logger.warning("malformed ALERT_ACK ignored")
             return
+        if ack.alert_seq == self.state.open_alert_seq and self.state.open_alert_id != ack.alert_id:
+            self.state.open_alert_id = ack.alert_id
+            self._save()
         if self.state.pending_alerts.pop(ack.alert_seq, None) is not None:
             self.state.pending_alerts = dict(self.state.pending_alerts)
             self._save()
@@ -155,6 +163,9 @@ class Bike:
             elif command.type == MessageType.UNLOCK and self.state.frozen:
                 # A theft alert is open: only an operator's RELEASE opens the lock.
                 status = AckStatus.REJECTED_FROZEN
+            elif command.type in THEFT_COMMANDS:
+                status = self._theft_command(command)
+                changed = command.type == MessageType.RELEASE and status == AckStatus.OK
             elif command.type in LOCK_COMMANDS:
                 # The lock motor is mocked, so it moves instantly.
                 target = LOCK_COMMANDS[command.type]
@@ -171,6 +182,30 @@ class Bike:
         if changed:
             replies.append(self.state_message())
         return replies
+
+    def _theft_command(self, command: Envelope) -> AckStatus:
+        """SIREN_ON / SIREN_OFF / RELEASE. Already checked: signature, duplicate, expiry."""
+        now = time.monotonic()
+        if command.type == MessageType.SIREN_OFF:
+            self.siren.stop(now, "operator")
+            return AckStatus.OK
+        if command.type == MessageType.SIREN_ON:
+            # The bike's own limits still apply: a signed command can't keep the siren on.
+            return AckStatus.OK if self.siren.start(now, "backend") else AckStatus.REJECTED
+        # RELEASE: only for the alert the bike has open, so an old or misdirected RELEASE does nothing.
+        alert_id = command.body.get("alert_id")
+        if not self.state.frozen or alert_id is None or alert_id != self.state.open_alert_id:
+            logger.warning("RELEASE for alert %s refused (open alert %s)", alert_id, self.state.open_alert_id)
+            return AckStatus.REJECTED
+        self.siren.stop(now, "released")
+        self.state.frozen = False
+        self.state.open_alert_seq = None
+        self.state.open_alert_id = None
+        self.state.pending_alerts = {}
+        logger.warning("RELEASED by operator (alert %s); watching again", alert_id)
+        if self.on_release is not None:
+            self.on_release()
+        return AckStatus.OK
 
     def _message(self, type: MessageType, body: BaseModel, keep=None) -> Envelope:
         """Build the next message. The state is on disk before the message can be sent.
