@@ -1,4 +1,4 @@
-.PHONY: help broker-setup broker-check up sim down ps logs db-reset migrate migration seed api test e2e exp1-smoke exp1 exp1-summary exp1-keepalive exp1-keepalive-summary exp1-clear bike netem
+.PHONY: help broker-setup broker-check up sim down ps logs db-reset migrate migration seed api test e2e exp1-smoke exp1 exp1-summary exp1-keepalive exp1-keepalive-summary exp1-clear exp2-data exp2-offline bike netem
 
 BACKEND = cd backend && uv run
 EXP1 = cd backend && PYTHONPATH=. uv run python -u ../experiments/scripts/exp1_unlock.py
@@ -117,6 +117,12 @@ exp1-keepalive: ## Keepalive sweep for MQTT QoS 1 (about 4.5 h): unlocks, then i
 exp1-keepalive-summary: ## Summarize the keepalive sweep as CSV in experiments/results/exp1_keepalive/
 	$(EXP1_SUMMARY) $(KEEPALIVE_DATA)/unlocks.csv --out $(KEEPALIVE_RESULTS)/summary.csv
 	$(EXP1_TRAFFIC) $(KEEPALIVE_DATA)/unlocks_pcap --out $(KEEPALIVE_RESULTS)/traffic.csv
+
+exp2-data: ## Experiment 2: download the GPS drift and motion datasets, measure drift, compose scenarios
+	$(BACKEND) --with pyproj python -u ../experiments/scripts/exp2_data.py
+
+exp2-offline: ## Experiment 2: sweep the detection thresholds over the scenarios (about 1 min); CSV and plots in experiments/results/exp2/
+	$(BACKEND) --with matplotlib python ../experiments/scripts/exp2_offline.py
 
 exp1-clear: ## Move earlier Experiment 1 results to experiments/archive/, so the next run starts from zero
 	@if pgrep -f '[e]xp1_unlock' >/dev/null; then echo 'an experiment is running; stop it first' >&2; exit 1; fi

@@ -1,0 +1,10 @@
+margin_m,boundary_parked,boundary_parked_alarms,tow_out,tow_out_detected,tow_out_geofence,ride_inside,ride_inside_warnings,ride_exit,ride_exit_warned,ride_exit_locked,locked_while_moving,boundary_false_alarm_rate,ride_inside_warning_rate
+0,40,4,20,20,13,20,1,20,20,20,0,0.1,0.05
+2,40,2,20,20,13,20,0,20,20,20,0,0.05,0.0
+5,40,1,20,20,13,20,0,20,20,20,0,0.025,0.0
+8,40,1,20,20,13,20,0,20,20,20,0,0.025,0.0
+10,40,1,20,20,13,20,0,20,20,20,0,0.025,0.0
+15,40,0,20,20,13,20,0,20,20,20,0,0.0,0.0
+20,40,0,20,20,13,20,0,20,20,20,0,0.0,0.0
+25,40,0,20,20,13,20,0,20,20,20,0,0.0,0.0
+30,40,0,20,20,13,20,0,20,20,20,0,0.0,0.0
