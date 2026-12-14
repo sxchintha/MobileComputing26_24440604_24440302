@@ -3,6 +3,7 @@ from datetime import datetime, timedelta
 
 from sqlalchemy import (
     BigInteger,
+    Boolean,
     CheckConstraint,
     DateTime,
     Double,
@@ -12,9 +13,11 @@ from sqlalchemy import (
     Interval,
     MetaData,
     Text,
+    UniqueConstraint,
     func,
     text,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -48,12 +51,13 @@ def id_column() -> Mapped[int]:
 
 class User(Base):
     __tablename__ = "users"
-    __table_args__ = (CheckConstraint("wallet_cents >= 0", name="wallet_cents"),)
+    __table_args__ = (CheckConstraint("wallet_cents >= 0", name="wallet_cents"), one_of("role", "rider", "operator"))
 
     id: Mapped[int] = id_column()
     email: Mapped[str] = mapped_column(unique=True)
     password_hash: Mapped[str]
     wallet_cents: Mapped[int] = mapped_column(default=0)
+    role: Mapped[str] = mapped_column(default="rider", server_default="rider")
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
 
 
@@ -82,9 +86,14 @@ class UserPackage(Base):
 class Bike(Base):
     __tablename__ = "bikes"
     __table_args__ = (
-        one_of("status", "available", "in_ride", "maintenance"),
+        # frozen: a theft alert is open; the unlock check refuses any status but available.
+        one_of("status", "available", "in_ride", "maintenance", "frozen"),
         one_of("delivery_mode", "mqtt", "poll", "longpoll"),
         one_of("lock_state", "locked", "unlocked", "offline"),
+        one_of("detection_mode", "edge", "cloud"),
+        one_of("detection_rule", "gps_only", "fusion"),
+        one_of("siren_health", "ok", "faulty", "tampered", "unknown"),
+        CheckConstraint("battery_pct BETWEEN 0 AND 100", name="battery_pct"),
     )
 
     id: Mapped[int] = id_column()
@@ -96,6 +105,12 @@ class Bike(Base):
     last_lat: Mapped[float | None]
     last_lon: Mapped[float | None]
     last_fix_at: Mapped[datetime | None]
+    # Theft detection
+    detection_mode: Mapped[str] = mapped_column(default="edge", server_default="edge")
+    detection_rule: Mapped[str] = mapped_column(default="fusion", server_default="fusion")
+    siren_health: Mapped[str] = mapped_column(default="unknown", server_default="unknown")
+    battery_pct: Mapped[int | None]
+    last_heartbeat_at: Mapped[datetime | None]
 
 
 class Spot(Base):
@@ -116,6 +131,8 @@ class Ride(Base):
     __tablename__ = "rides"
     __table_args__ = (
         one_of("status", *OPEN_RIDE_STATUSES, "ended", "failed"),
+        # rider: ended at a spot. system_theft: ended by the bike locking after leaving the service area.
+        one_of("end_reason", "rider", "system_theft"),
         Index(
             "uq_rides_one_open_per_user",
             "user_id",
@@ -133,6 +150,8 @@ class Ride(Base):
     ended_at: Mapped[datetime | None]
     end_spot_id: Mapped[int | None] = mapped_column(ForeignKey("spots.id"))
     fare_cents: Mapped[int | None]
+    end_reason: Mapped[str | None]
+    flagged_for_review: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
 
 
 class Command(Base):
@@ -165,4 +184,83 @@ class WalletTransaction(Base):
     amount_cents: Mapped[int]
     reason: Mapped[str]
     ride_id: Mapped[int | None] = mapped_column(ForeignKey("rides.id"))
+    created_at: Mapped[datetime] = mapped_column(server_default=func.now())
+
+
+# --- Theft detection --------------------------------------------------------------------------------
+
+ALERT_TYPES = ("motion_theft", "geofence_exit_parked", "geofence_exit_ride", "contact_lost", "siren_tamper")
+OPEN_ALERT_STATUSES = ("open", "silenced")
+
+
+class Geofence(Base):
+    """The service area. One version is active; bikes cache it by version."""
+
+    __tablename__ = "geofences"
+    __table_args__ = (
+        CheckConstraint("margin_m >= 0", name="margin_m"),
+        Index("uq_geofences_one_active", "active", unique=True, postgresql_where=text("active")),
+    )
+
+    id: Mapped[int] = id_column()
+    version: Mapped[int] = mapped_column(unique=True)
+    name: Mapped[str]
+    # Corners as [[lat, lon], ...], in order, not closed.
+    polygon: Mapped[list[list[float]]] = mapped_column(JSONB)
+    margin_m: Mapped[float]
+    active: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime] = mapped_column(server_default=func.now())
+
+
+class Alert(Base):
+    __tablename__ = "alerts"
+    __table_args__ = (
+        one_of("type", *ALERT_TYPES),
+        one_of("status", *OPEN_ALERT_STATUSES, "resolved", "false_alarm"),
+        one_of("decided_on", "edge", "cloud", "backend"),
+        # A bike resends an alert until it is acknowledged; its seq makes the resend a no-op.
+        UniqueConstraint("bike_id", "seq"),
+        Index("ix_alerts_open", "status", postgresql_where=text("status IN ('open', 'silenced')")),
+    )
+
+    id: Mapped[int] = id_column()
+    bike_id: Mapped[int] = mapped_column(ForeignKey("bikes.id"))
+    seq: Mapped[int | None]  # the bike's message seq; None for alerts the backend raises itself
+    type: Mapped[str]
+    status: Mapped[str] = mapped_column(default="open")
+    decided_on: Mapped[str]
+    rule: Mapped[str | None]
+    ride_id: Mapped[int | None] = mapped_column(ForeignKey("rides.id"))
+    detected_at: Mapped[datetime]  # bike's clock
+    received_at: Mapped[datetime] = mapped_column(server_default=func.now())
+    lat: Mapped[float | None]
+    lon: Mapped[float | None]
+    distance_m: Mapped[float | None]
+    siren_on: Mapped[bool] = mapped_column(Boolean, default=False)
+    closed_at: Mapped[datetime | None]
+    closed_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+
+
+class AlertPosition(Base):
+    """Tracking-mode fixes sent while an alert is open."""
+
+    __tablename__ = "alert_positions"
+
+    id: Mapped[int] = id_column()
+    alert_id: Mapped[int] = mapped_column(ForeignKey("alerts.id"), index=True)
+    t: Mapped[datetime]
+    lat: Mapped[float]
+    lon: Mapped[float]
+    speed_mps: Mapped[float | None]
+
+
+class AuditLog(Base):
+    __tablename__ = "audit_log"
+
+    id: Mapped[int] = id_column()
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    action: Mapped[str]
+    alert_id: Mapped[int | None] = mapped_column(ForeignKey("alerts.id"))
+    bike_id: Mapped[int | None] = mapped_column(ForeignKey("bikes.id"))
+    reason: Mapped[str | None]
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())

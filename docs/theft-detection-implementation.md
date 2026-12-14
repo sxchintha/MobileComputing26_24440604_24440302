@@ -97,21 +97,27 @@ Implementation of the theft detection feature: RQ2 and the service-area geofence
 ## Stage 3: Database and geofence API
 
 **Build:**
-- **Alembic migration:**
-  - `bikes`: status `frozen`; columns `detection_mode`, `detection_rule`, `siren_health`, `battery_pct`, `last_heartbeat_at`;
-  - `users.role`;
-  - `rides.end_reason` and `rides.flagged_for_review`;
-  - new tables `geofences`, `alerts` (`UNIQUE(bike_id, seq)`), `alert_positions`, `audit_log`.
-- **Seed data:** a service-area polygon around the seeded spots, and one operator user.
+- **Models** ([backend/app/models.py](../backend/app/models.py)) and the migration `b1f8115138e4_theft_detection`:
+  - `bikes`: status `frozen`; `detection_mode` (`edge` | `cloud`, default `edge`), `detection_rule` (`gps_only` | `fusion`, default `fusion`), `siren_health` (`ok` | `faulty` | `tampered` | `unknown`), `battery_pct`, `last_heartbeat_at`;
+  - `users.role` (`rider` | `operator`, default `rider`);
+  - `rides.end_reason` (`rider` | `system_theft`) and `rides.flagged_for_review`;
+  - new tables:
+    - `geofences`: versioned polygon as JSONB `[[lat, lon], ...]`, `margin_m`; a partial unique index allows one active version.
+    - `alerts`: type, status (`open`, `silenced`, `resolved`, `false_alarm`), where it was decided (`edge`, `cloud`, `backend`), position. `UNIQUE(bike_id, seq)` makes a resent alert a no-op.
+    - `alert_positions`: tracking-mode fixes per alert.
+    - `audit_log`: operator actions with reason.
+  - Check constraints on existing tables are written by hand in the migration, because autogenerate does not detect them. The downgrade fails without changes if a bike is frozen.
+- **Seed** ([backend/app/seed.py](../backend/app/seed.py)): `seed_theft_detection()` adds, if missing, the operator `operator@example.com` / `operator-pass` and service area version 1. The area is the spot grid plus about 150 m on every side, with the north-east corner cut off; the margin is 15 m. `make seed` adds both to a database that was seeded before.
 - **API:**
-  - `GET /geofences/active` returns the version and the polygon;
-  - `create_token` adds a role claim;
-  - a new `require_operator` dependency.
+  - `GET /geofences/active` (no login): `{version, name, polygon, margin_m}`; 404 `no_active_geofence` if none is active.
+  - `POST /auth/login`: the token carries a `role` claim; `GET /me` returns `role`. The claim is for clients choosing screens; access checks read the role from the database.
+  - `require_operator` / `CurrentOperator` in [backend/app/auth.py](../backend/app/auth.py): 403 `operator_only` for any other role.
+- **Tests:** [backend/tests/test_geofence.py](../backend/tests/test_geofence.py). The test database port can be set with `TEST_POSTGRES_PORT` (default 5432) for machines where another PostgreSQL uses 5432.
 
 **Check:**
-- `make migrate seed` succeeds.
+- `make migrate seed` succeeds; `alembic check` reports no differences.
 - `curl localhost:8000/geofences/active` returns the polygon.
-- `make test` passes.
+- `make test` passes (with `TEST_POSTGRES_PORT=5433` if the project database is on 5433).
 
 ## Stage 4: Edge detection, siren, alert and freeze
 
