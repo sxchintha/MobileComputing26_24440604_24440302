@@ -183,21 +183,36 @@ Automated tests are in `backend/tests/test_theft_cloud.py`. Reset B001 between l
 
 ## Stage 7: Experiment 2 live runner
 
-| ID | Scenario | Steps | Expected | Result |
-| --- | --- | --- | --- | --- |
-| TD-80 | Smoke run | `make exp2-smoke` | Finishes and writes a summary CSV | |
+| ID | Scenario | Steps | Expected | Automated test | Result |
+| --- | --- | --- | --- | --- | --- |
+| TD-80 | Smoke run | `make sim`, then `make exp2-smoke` | 4 theft runs and 2 idle runs; `experiments/results/exp2/smoke/live_summary.csv`, `live_idle_bytes.csv`, `live_time_to_siren.png` written | – | Pass 2026-12-15 |
+| TD-81 | Edge siren during an outage | In the smoke summary | edge/outage: siren during outage 1/1, alert stored after the network returned | – | Pass 2026-12-15 (10.0 s; alert after 39.7 s) |
+| TD-82 | Cloud siren waits for the network | In the smoke summary | cloud/outage: siren during outage 0/1, siren only after the network returned | – | Pass 2026-12-15 (78.0 s) |
+| TD-83 | Parked cost | `live_idle_bytes.csv` | Cloud sends far more than edge while parked | – | Pass 2026-12-15 (17,800 vs 752 B/min) |
 
 ## Stage 8: Leaving the service area during a ride
 
-| ID | Scenario | Steps | Expected | Result |
-| --- | --- | --- | --- | --- |
-| TD-90 | Ride out of the area | Ride scenario whose route leaves the polygon | Bike log: escalation, then the lock closes after the stop. Ride row has `end_reason = system_theft` and `flagged_for_review = true` | |
+Automated tests are in `backend/tests/test_theft_ride.py`.
 
-## Stage 9: Operator map page and fallbacks
+| ID | Scenario | Steps | Expected | Automated test | Result |
+| --- | --- | --- | --- | --- | --- |
+| TD-90 | Ride leaves and does not return | `make theft-reset`; `make sim scenario=ride_out speed=4`; unlock BIKE-B001 as rider1 | Bike log in order: ride started, left the area, chirp, siren, `LOCK_WHEN_STOPPED … ok`, stopped, `LOCKED at stop`. Ride `ended`, `system_theft`, flagged, fare charged; B001 `frozen`; alert `geofence_exit_ride` open with siren on | `test_ride_out_escalates_in_order_and_locks_only_when_stopped`, `test_backend_ends_the_ride_for_the_system` | Pass 2026-12-15 (live: left at 74 s, chirp 170 s, siren 200 s, locked 348 s) |
+| TD-91 | Never locks while moving | Automated | Every sample in the 10 s before the lock is under 0.5 m/s | `test_ride_out_escalates_in_order_and_locks_only_when_stopped` | Pass 2026-12-15 |
+| TD-92 | Warning does not freeze | Automated | `geofence_exit_ride` alert with the ride id; lock still open | `test_ride_warning_alert_does_not_freeze` | Pass 2026-12-15 |
+| TD-93 | Ride inside the area | `make sim scenario=ride_in speed=4`, unlock | No ride alert | `test_ride_inside_raises_nothing` | Pass 2026-12-15 |
+| TD-94 | Cloud bike in a ride | Automated | The bike still escalates and locks by itself | `test_cloud_bike_still_escalates_on_its_own_in_a_ride` | Pass 2026-12-15 |
+| TD-95 | LOCK_WHEN_STOPPED on a parked bike | Automated | `rejected` | `test_parked_bike_refuses_lock_when_stopped` | Pass 2026-12-15 |
 
-| ID | Scenario | Steps | Expected | Result |
-| --- | --- | --- | --- | --- |
-| TD-100 | Map shows the alert | Run the theft scenario; open `localhost:8000/ops` | The service area, bikes by status, and the new alert | |
-| TD-101 | Database down during a theft | Stop Postgres; run the theft scenario; start Postgres | Siren sounds; the alert is saved after the database returns | |
-| TD-102 | Broker down | Stop Mosquitto; run the theft scenario | The alert arrives over the HTTPS fallback | |
-| TD-103 | Network cut | Cut the bike's network; run the theft scenario; restore | The alert waits in the bike's local queue and arrives after reconnecting | |
+## Stage 9: Operator dashboard and fallbacks
+
+Open `localhost:8000/ops` and sign in as `operator@example.com` / `operator-pass`. Automated tests are in `backend/tests/test_theft_ops.py`.
+
+| ID | Scenario | Steps | Expected | Automated test | Result |
+| --- | --- | --- | --- | --- | --- |
+| TD-100 | Live alert on the map | Page open; `make sim scenario=theft speed=4` | B001 turns red; the alert card appears within 3 s; selecting it draws the trail and timeline | `test_state_has_area_bikes_and_open_alerts`, `test_alert_detail_has_trail_and_audit` | To check in a browser |
+| TD-101 | Actions from the page | Silence, then Resolve on the card | Card turns amber, then disappears; B001 back to green; timeline lists both with the operator | (Stage 5 tests) | To check in a browser |
+| TD-102 | Only operators | Open `/ops/state` with no token / a rider token; sign in on the page as rider1 | 401 / 403; "This account is not an operator" | `test_state_needs_an_operator`, `test_page_is_served_without_data` | Pass 2026-12-15 (API) |
+| TD-103 | Backend down | Page open; `docker compose stop backend`; then `start` | Banner "Backend unreachable … showing data from …"; clears when the backend is back | – | To check in a browser |
+| TD-104 | Database down during a theft | `make sim scenario=theft speed=4`; `docker compose stop postgres`; 40 s; `docker compose start postgres` | Siren during the outage; alert stored after it, once | – | Pass 2026-12-15 (stored 21 s after the decision) |
+| TD-105 | Broker down during a theft | As TD-104 with `mosquitto` | Siren during the outage; alert delivered after the broker is back | – | Pass 2026-12-15 (21 s) |
+

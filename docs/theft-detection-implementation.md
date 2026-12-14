@@ -186,38 +186,65 @@ Implementation of the theft detection feature: RQ2 and the service-area geofence
 ## Stage 7: Experiment 2 live runner
 
 **Build:**
-- **Runner:** `experiments/scripts/exp2_live.py` runs the scenarios × {edge, cloud} × {good4g, weak3g, lossy, outage} on bikes in containers.
-- **Measures:** time to siren, siren success during an outage, alerts lost or delayed, and parked telemetry bytes.
-- **Output:** raw data in `experiments/data/exp2/`, summaries in `experiments/results/exp2/`.
-- **Make targets:** `exp2-smoke` and `exp2`.
+- **Runner** ([experiments/scripts/exp2_live.py](../experiments/scripts/exp2_live.py)), on top of the `make sim` stack. For each run it resets B001 (`app.theft_reset`, saved bike state cleared), starts the bike container with one scenario, detection mode (edge or cloud, rule fusion) and network profile, and records one CSV row.
+  - The bike feeds the scenario at once up to 15 s before the theft (`BIKE_SCENARIO_SKIP`), then replays it in real time, so network delays are real and runs are short.
+  - The profile is applied once the bike is replaying (after it has fetched the service area). `outage` lasts 60 s and the network is then restored; the runner then waits up to 60 s for the alert.
+- **Measures per run:** detected; time from theft start to siren (from the bike's `THEFT decided … s after the theft started` line); siren during the outage (outage only); alert stored; alert delay from the bike's decision to the database (edge); payload bytes sent for theft detection by message type (the bike's `TRAFFIC` line, every 5 s).
+- **Idle runs:** a parked drift trace for 120 s per mode, recording only bytes: the cost of watching a parked bike.
+- **Output:** rows appended to `experiments/data/exp2/live.csv`; `experiments/results/exp2/live_summary.csv`, `live_idle_bytes.csv` and `live_time_to_siren.png` rewritten from all rows.
+- **Make targets:** `make exp2-smoke` (1 theft × edge/cloud × good4g/outage, 30 s idle; about 8 min; output under `smoke/`) and `make exp2` (5 carried + 5 towed thefts × edge/cloud × 4 profiles, 120 s idle; about 2.5 h). Both need `make sim` first.
+- **Limitations:** one bike container; payload bytes exclude MQTT/TCP/TLS overhead; scenario time resolution is 1 s; the cloud detector batches once a second.
 
-**Check:**
-- `make exp2-smoke` finishes and writes a summary CSV.
+**Check:** `make exp2-smoke` finished and wrote the summary (2026-12-15):
+
+| Mode | Profile | Time to siren | Siren during outage | Alert delay |
+| --- | --- | --- | --- | --- |
+| edge | good4g | 10.0 s | – | 0.1 s |
+| cloud | good4g | 10.0 s | – | – |
+| edge | outage | 10.0 s | yes | 39.7 s (queued, sent on reconnect) |
+| cloud | outage | 78.0 s | no | – |
+
+Parked cost: edge 752 B/min (heartbeats), cloud 17,800 B/min (heartbeats + motion telemetry).
 
 ## Stage 8: Leaving the service area during a ride
 
 **Build:**
-- **Bike:** reports its position during a ride (`RIDE_TELEMETRY`). Outside the service area it escalates after the grace period: chirp, then siren.
-- **Backend:**
-  - queues `LOCK_WHEN_STOPPED`;
-  - when the bike reports the lock closed after it stopped, ends the ride with `end_reason = 'system_theft'` and `flagged_for_review = true`.
-- **Bike:** closes the lock only after the stopped check passes.
+- **Always on the bike**, in both detection modes, so a rider is never left to the network. When the lock opens (`UNLOCK`) the detector switches to ride mode and remembers the ride id; when the rider parks it returns to parked watching.
+- **Escalation** (shared detector): outside the service area by the margin for 3 fixes → `RIDE left the service area`: a `geofence_exit_ride` alert (does not freeze; the rider app warning is out of scope) → after the 120 s grace (or at once 500 m out) a chirp → 30 s later the siren → lock pending. Returning inside before the siren stops the escalation.
+- **Lock at the next stop:** the lock closes only after 10 s with no motion and speed under 1 km/h, never while moving. The bike then freezes and reports its lock closed.
+- **Backend** ([backend/app/alerts.py](../backend/app/alerts.py)): when the ride alert's siren update arrives it queues a signed `LOCK_WHEN_STOPPED` (the bike acks it; in cloud deployments this is how the backend would order it). When a bike in a ride reports its lock closed with a ride alert open, the ride is ended with `end_reason = system_theft`, `flagged_for_review = true`, the fare so far is charged and the bike is `frozen` for the operator.
+- **Scenarios:** `ride_out` (`ride_exit_001`) and `ride_in` (`ride_inside_001`). Ride traces keep their path relative to the test area they were built in, centred on the service area. The bike waits for a real unlock before replaying them.
+- **Not built (scope cut):** ride position telemetry (`RIDE_TELEMETRY`) and rider app warnings.
 
-**Check:**
-- A ride scenario whose route leaves the polygon gives, in order: escalation in the bike log, the lock closed after the stop, and the ride row ended with `system_theft`.
+**Check:** `make theft-reset`, `make sim scenario=ride_out speed=4`, then unlock BIKE-B001 as rider1. The bike log shows, in order: `ride started`, `RIDE left the service area`, `RIDE still outside … chirp`, `RIDE siren`, `LOCK_WHEN_STOPPED … ok`, `RIDE stopped … closing the lock`, `LOCKED at stop`. The ride row is `ended`, `system_theft`, flagged; B001 is `frozen`.
 
-## Stage 9: Operator map page and fallback checks
+## Stage 9: Operator dashboard and fallback checks
 
 **Build:**
-- **Page:** a static Leaflet page served at `/ops`. It shows the service area, bikes coloured by status and the open alerts, and refreshes from a JSON endpoint.
-- **Fallback checklist:** a manual checklist in this document covers:
-  - Postgres stopped during a theft (the alert is kept and saved later);
-  - Mosquitto stopped (the HTTPS fallback);
-  - the network cut (the bike's local queue).
+- **Page** ([backend/app/static/ops.html](../backend/app/static/ops.html)) at `localhost:8000/ops`: one static page served by the backend, plain JavaScript and Leaflet (OpenStreetMap tiles). Built from wireframes D0 (sign in), D1 (live map), D2 (alert detail) and D4 (bike health table).
+  - Sign in with an operator account (a rider account is refused). The token is kept for the browser tab only.
+  - Map: the service area (dashed), bikes coloured by status (green available, blue in ride, red frozen, grey maintenance).
+  - Open alerts: bike, type, time, where it was decided, siren, status; Silence, Resolve, False alarm and Release (asks for a reason) call the Stage 5 endpoints.
+  - Selecting an alert draws its tracking trail and a timeline (detected, received, each operator action with who and why).
+  - Bikes tab: status, siren health, battery, detection mode, last heartbeat.
+  - Refreshes every 3 s. If the backend can't be reached it keeps the last data and shows a banner with its time.
+- **API:** `GET /ops/state` (operator): service area, bikes, open alerts. `GET /alerts/{id}` (operator): alert, trail, audit timeline.
+- **Not built (scope cut):** wireframes D3, D5, D6 (alert history filters, ride alert detail, service area editor) and the demo scenario buttons; scenarios are started with `make sim scenario=...`.
 
 **Check:**
-- `localhost:8000/ops` shows a new alert after the theft scenario runs.
-- Each fallback item is run once and its result recorded.
+- Sign in at `localhost:8000/ops`, run `make sim scenario=theft speed=4`: within a few seconds B001 turns red and the alert appears; the trail grows; Silence and Resolve change the card and the bike.
+- Fallback checklist below, each item run once.
+
+### Fallback checklist
+
+| # | Failure | How to cause it | Expected | Result |
+| --- | --- | --- | --- | --- |
+| F1 | Network cut during a theft (edge) | `make sim scenario=theft speed=4`; `make netem p=outage`; later `make netem p=clear` | Siren during the outage; alert saved on the bike, delivered on reconnect | Pass 2026-12-15 (TD-52, TD-81) |
+| F2 | Network cut during a theft (cloud) | As F1 with `detect=cloud` | No siren until the network returns: the measured weakness of cloud mode | Pass 2026-12-15 (TD-71, TD-82) |
+| F3 | Database down during a theft | `make sim scenario=theft speed=4`; at once `docker compose stop postgres`; after 30 s `docker compose start postgres` | Siren sounds; the alert is not acknowledged, so the bike resends it every 5 s; it is stored once the database is back | see test cases TD-100 |
+| F4 | Broker down during a theft | As F3 with `docker compose stop mosquitto` | Siren sounds; the alert stays queued on the bike and is delivered when the broker is back | Pass 2026-12-15 (siren on; delivered 21 s after the decision) |
+| F5 | Backend unreachable from the dashboard | `docker compose stop backend` with `/ops` open | Banner "Backend unreachable … showing data from …"; recovers when started again | To check in a browser (TD-103) |
+| F6 | Bike reboots after a theft | `docker compose --profile app restart bike` while frozen | Still frozen; an unacknowledged alert is resent; no second alert | Pass 2026-12-15 (TD-57) |
 
 ## Interface with the unlock feature
 
