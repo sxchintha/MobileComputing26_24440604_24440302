@@ -14,7 +14,7 @@ from theft_detection.detector import Sample
 from theft_detection.rules import AccelWindow, Fix
 
 ANCHOR_FIXES = 10
-# Short names for the demo; any scenario id from index.csv also works.
+# Short names for manual runs; any scenario id from index.csv also works.
 ALIASES = {"theft": "theft_carry_001", "tow": "tow_out_001", "knock": "knock_001", "wind": "wind_001",
            "jump": "multipath_001", "drift": "drift_only_001", "ride_out": "ride_exit_001", "ride_in": "ride_inside_001"}
 
