@@ -20,8 +20,10 @@ interval ?= 5
 theft ?= false
 scenario ?=
 rule ?= fusion
+# Where theft is decided: edge (on the bike) or cloud (on the backend, from streamed samples).
+detect ?= edge
 speed ?= 1
-THEFT_ENV = BIKE_THEFT=$(theft) BIKE_SCENARIO=$(scenario) BIKE_DETECTION_RULE=$(rule) BIKE_SCENARIO_SPEED=$(speed)
+THEFT_ENV = BIKE_THEFT=$(theft) BIKE_SCENARIO=$(scenario) BIKE_DETECTION_RULE=$(rule) BIKE_DETECTION_MODE=$(detect) BIKE_SCENARIO_SPEED=$(speed)
 # How bikes' traffic is secured: open (anyone may use the broker), auth (broker logins and topic rules) or tls
 # (those, with TLS on the broker and HTTPS on the backend).
 security ?= open
@@ -62,7 +64,7 @@ broker-setup: ## Make the certificates and the broker's logins (needs the databa
 up: ## Start Postgres, Mosquitto and the router (waits until healthy): make up security=open|auth|tls
 	$(SECURITY_ENV) docker compose up -d --build --wait
 
-sim: ## Start everything, with the backend and bike B001 in Docker: make sim mode=poll interval=5 security=tls [scenario=theft rule=fusion speed=1]
+sim: ## Start everything, with the backend and bike B001 in Docker: make sim mode=poll interval=5 security=tls [scenario=theft rule=fusion detect=edge|cloud speed=1]
 	$(BACKEND) python -m app.set_mode B001 $(mode)
 	key=$$($(DERIVE_BIKE_KEY) B001) && BIKE_KEY="$$key" BIKE_MODE=$(mode) BIKE_POLL_SECONDS=$(interval) $(THEFT_ENV) $(SECURITY_ENV) $(COMPOSE_ALL) up -d --build --wait
 
@@ -141,7 +143,7 @@ exp1-clear: ## Move earlier Experiment 1 results to experiments/archive/, so the
 	done; \
 	if [ -n "$$moved" ]; then echo 'moved to $(ARCHIVE)'; else echo 'nothing to clear'; fi
 
-bike: ## Run one simulated bike on the host: make bike id=B001 mode=longpoll [scenario=theft rule=fusion speed=1]
+bike: ## Run one simulated bike on the host: make bike id=B001 mode=longpoll [scenario=theft rule=fusion detect=edge|cloud speed=1]
 	@test -n "$(id)" || (echo 'usage: make bike id=B001 [mode=mqtt|poll|longpoll] [interval=5]' && exit 1)
 	$(BACKEND) python -m app.set_mode $(id) $(mode)
 	key=$$($(DERIVE_BIKE_KEY) $(id)) && cd backend && BIKE_ID=$(id) BIKE_KEY="$$key" BIKE_MODE=$(mode) BIKE_POLL_SECONDS=$(interval) $(THEFT_ENV) $(HOST_SECURITY_ENV) uv run python -m bike_simulator

@@ -173,13 +173,15 @@ Implementation of the theft detection feature: RQ2 and the service-area geofence
 ## Stage 6: Cloud detection
 
 **Build:**
-- **Bike:** with `detection_mode = 'cloud'`, the bike streams `MOTION_TELEMETRY` and does not decide.
-- **Backend:** runs the same detector on the stream and, on theft, queues `SIREN_ON`. The bike sounds the siren when the command arrives.
-- **Timing:** time from motion to siren is logged in both modes.
+- **Bike** ([bike_simulator/theft.py](../backend/bike_simulator/theft.py)): with `BIKE_DETECTION_MODE=cloud` (`make sim ... detect=cloud`) the bike does not decide. Once a second it sends the samples gathered since the last batch as a signed `MOTION_TELEMETRY` (`{"rule", "samples": [[t, lat, lon, speed_mps, accel_std], ...]}`): MQTT topic `bikes/{id}/telemetry` at QoS 0, or `POST /bikes/{id}/telemetry` for polling bikes. Batches wait in the bike's outbox while it is disconnected.
+- **Backend** ([backend/app/cloud_detection.py](../backend/app/cloud_detection.py)): the `Inbox` feeds each batch to `CloudDetector`, which keeps one detector state per bike (anchored at the bike's parked position) and runs the same `step()` with the same config and service area as the bike. On theft it stores the alert (`decided_on = cloud`, no `seq`), freezes the bike, releases its spot and queues a signed `SIREN_ON` naming the alert. While the alert is open the stream is the tracking trail (a position every 5 s into `alert_positions`). `bikes.detection_mode` becomes `cloud`.
+- **Bike on `SIREN_ON`:** sounds the siren (within its own limits), freezes and remembers the alert id, so the operator actions of Stage 5 work unchanged in both modes. In-ride telemetry is ignored by the parked detector.
+- **Timing:** both modes log the scenario time of the siren and the delay from the start of the theft: edge `THEFT decided at … s after the theft started`, cloud `THEFT decided by the backend (alert N): siren at … s after the theft started`.
+- **Limitation:** the backend's detector state is in memory. After a backend restart a bike's watch starts again from its parked position.
 
 **Check:**
-- B001 in cloud mode with the theft scenario: the siren sounds by command.
-- Under the outage profile, edge mode still sounds the siren and cloud mode does not.
+- `make sim scenario=theft speed=4 detect=cloud`: the backend logs `alert N: motion_theft on bike B001 (cloud, fusion)`; the bike logs `SIREN ON (backend)`; the alert row has `decided_on = cloud`.
+- The same with `make netem p=outage` straight after: no siren and no alert during the outage. Edge mode (TD-52) sounds the siren during the outage.
 
 ## Stage 7: Experiment 2 live runner
 

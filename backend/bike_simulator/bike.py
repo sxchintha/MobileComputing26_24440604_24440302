@@ -65,6 +65,8 @@ class Bike:
         self.outbox_changed = asyncio.Event()
         # Called after an operator's RELEASE, so detection watches the bike again from where it is.
         self.on_release: Callable[[], None] | None = None
+        # Called when the backend's SIREN_ON reports a theft it decided (cloud mode).
+        self.on_cloud_theft: Callable[[int], None] | None = None
         if state_file.exists():
             self.state = SavedState.model_validate_json(state_file.read_bytes())
         else:
@@ -107,6 +109,11 @@ class Bike:
 
     def track(self, body: AlertUpdateBody) -> None:
         self.updates.append(self._message(MessageType.ALERT_UPDATE, body))
+        self.outbox_changed.set()
+
+    def send_telemetry(self, body: BaseModel) -> None:
+        """Cloud mode: queue a batch of sensor samples. Kept with tracking positions while offline."""
+        self.updates.append(self._message(MessageType.MOTION_TELEMETRY, body))
         self.outbox_changed.set()
 
     def pending_alert_messages(self) -> list[Envelope]:
@@ -190,6 +197,13 @@ class Bike:
             self.siren.stop(now, "operator")
             return AckStatus.OK
         if command.type == MessageType.SIREN_ON:
+            # Cloud detection decided theft: freeze, so only the operator's RELEASE for this alert opens the lock.
+            alert_id = command.body.get("alert_id")
+            if isinstance(alert_id, int) and not self.state.frozen:
+                self.state.frozen = True
+                self.state.open_alert_id = alert_id
+                if self.on_cloud_theft is not None:
+                    self.on_cloud_theft(alert_id)
             # The bike's own limits still apply: a signed command can't keep the siren on.
             return AckStatus.OK if self.siren.start(now, "backend") else AckStatus.REJECTED
         # RELEASE: only for the alert the bike has open, so an old or misdirected RELEASE does nothing.

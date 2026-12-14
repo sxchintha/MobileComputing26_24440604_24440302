@@ -1,7 +1,9 @@
-"""Theft detection on the bike (edge mode): sensors → shared detector → siren, freeze, alert, tracking.
+"""Theft detection on the bike.
 
-Runs independently of the network connection, so the siren still sounds during an outage. Alerts are
-queued on disk and sent whenever the bike is connected.
+- Edge mode: sensors → shared detector → siren, freeze, alert, tracking. Runs independently of the network
+  connection, so the siren still sounds during an outage. Alerts are queued on disk and sent when connected.
+- Cloud mode: the bike only streams its samples (MOTION_TELEMETRY, once a second). The backend runs the same
+  detector and sends SIREN_ON; during an outage nothing sounds.
 """
 
 import asyncio
@@ -15,7 +17,7 @@ import httpx
 
 from bike_simulator.bike import Bike, now_ms
 from bike_simulator.sensors import Scenario, parked_at
-from protocol.bodies import AlertBody, AlertType, AlertUpdateBody
+from protocol.bodies import AlertBody, AlertType, AlertUpdateBody, MotionTelemetryBody
 from theft_detection.detector import ActionKind, Config, Mode, Reason, Sample, State, release, step
 from theft_detection.rules import Fix
 
@@ -34,22 +36,30 @@ class TheftUnit:
     scenario: Scenario | None = None
     speed: float = 1.0  # replay speed; 1 is real time
     track_seconds: float = TRACK_SECONDS
+    mode: str = "edge"  # edge | cloud
     state: State = field(init=False)
     last_fix: Fix | None = field(init=False, default=None)
     last_track: float = field(init=False, default=-1e9)
     events: list[tuple[str, float]] = field(init=False, default_factory=list)  # (event, scenario seconds)
+    t_now: float = field(init=False, default=0.0)  # scenario time of the latest sample
+    batch: list[list[float | None]] = field(init=False, default_factory=list)  # cloud mode: samples not yet sent
 
     def __post_init__(self) -> None:
         self.bike.theft_enabled = True
         self.bike.on_release = self._released
+        self.bike.on_cloud_theft = self._cloud_theft
         self.state = State(mode=Mode.SIREN if self.bike.state.frozen else Mode.PARKED_IDLE, anchor=self.home)
 
     # --- one sensor sample ------------------------------------------------------------------------
 
     def on_sample(self, sample: Sample, now: float) -> None:
         """Feed one sample. `now` is the monotonic wall clock, for the siren's limits."""
+        self.t_now = sample.t
         if sample.fix is not None:
             self.last_fix = sample.fix
+        if self.mode == "cloud":
+            self.batch.append(_row(sample))  # streamed even when frozen: the backend tracks the bike from it
+            return
         if self.bike.state.frozen:
             return  # already decided; tracking continues on the ticker
         self.state, actions = step(self.state, sample, self.config)
@@ -78,6 +88,18 @@ class TheftUnit:
             siren_on=started,
         ))
 
+    def _cloud_theft(self, alert_id: int) -> None:
+        self._event("theft", self.t_now)
+        if self.scenario and self.scenario.theft_start is not None:
+            logger.warning("THEFT decided by the backend (alert %s): siren at %.0f s in %s, %.0f s after the theft "
+                           "started", alert_id, self.t_now, self.scenario.id, self.t_now - self.scenario.theft_start)
+
+    def flush(self) -> None:
+        """Cloud mode: send the samples gathered since the last call."""
+        if self.batch:
+            self.bike.send_telemetry(MotionTelemetryBody(rule=self.config.rule.value, samples=self.batch))
+            self.batch = []
+
     def _released(self) -> None:
         anchor = self.last_fix.point if self.last_fix else self.home
         self.state = release(self.state, anchor)
@@ -90,6 +112,9 @@ class TheftUnit:
 
     def tick(self, now: float, dt: float = 1.0) -> None:
         self.bike.siren.tick(now, dt)
+        if self.mode == "cloud":
+            self.flush()
+            return  # the backend tracks the bike from the stream
         if not self.bike.state.frozen or self.bike.state.open_alert_seq is None or self.last_fix is None:
             return
         interval = TRACK_SECONDS_LOW_BATTERY if self.bike.siren.low_battery else self.track_seconds
@@ -127,6 +152,17 @@ class TheftUnit:
             await asyncio.sleep(max(0.0, started + sample.t / self.speed - loop.time()))
             self.on_sample(sample, time.monotonic())
         logger.info("scenario %s finished", self.scenario.id)
+
+
+def _row(sample: Sample) -> list[float | None]:
+    fix, accel = sample.fix, sample.accel
+    return [
+        round(sample.t, 2),
+        round(fix.lat, 7) if fix else None,
+        round(fix.lon, 7) if fix else None,
+        round(fix.speed_mps, 2) if fix and fix.speed_mps is not None else None,
+        round(accel.std, 3) if accel else None,
+    ]
 
 
 def load_area(

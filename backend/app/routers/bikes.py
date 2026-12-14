@@ -98,3 +98,11 @@ async def alerts(bike_id: str, request: Request) -> Response:
     if not await request.app.state.inbox.handle(f"bikes/{bike_id}/alert", await request.body(), reply):
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "invalid_message")
     return Response(b'{"replies":[' + b",".join(replies) + b"]}", media_type="application/json")
+
+
+@router.post("/telemetry")
+async def telemetry(bike_id: str, request: Request) -> Response:
+    """MOTION_TELEMETRY from a polling bike in cloud detection mode."""
+    if not await request.app.state.inbox.handle(f"bikes/{bike_id}/telemetry", await request.body()):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "invalid_message")
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

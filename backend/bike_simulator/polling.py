@@ -39,6 +39,8 @@ async def post(client: httpx.AsyncClient, message: Envelope) -> list[bytes]:
     """Send one message. Alerts are answered in the response with ALERT_ACK envelopes."""
     if message.type in ALERT_TYPES:
         path = "alerts"
+    elif message.type == MessageType.MOTION_TELEMETRY:
+        path = "telemetry"
     else:
         path = "acks" if message.type == MessageType.ACK else "status"
     response = await client.post(f"/bikes/{message.bike_id}/{path}", content=encode(message))
