@@ -2,9 +2,14 @@
 pattern read bikes/%u/cmd
 pattern write bikes/%u/ack
 pattern write bikes/%u/status
+# Theft detection: alerts and tracking positions, and motion or ride telemetry.
+pattern write bikes/%u/alert
+pattern write bikes/%u/telemetry
 
 # Only the backend sends commands and reads what bikes send.
 user bikeshare-backend
 topic write bikes/+/cmd
 topic read bikes/+/ack
 topic read bikes/+/status
+topic read bikes/+/alert
+topic read bikes/+/telemetry

@@ -195,6 +195,9 @@ async def sweep(now: datetime) -> None:
     await fail_overdue_unlocks(now)
     await release_unanswered_parks(now)
     await resend_relocks(now)
+    from app.alerts import raise_contact_lost  # imported here: app.alerts imports this module
+
+    await raise_contact_lost(now)
 
 
 async def run_sweeper() -> None:

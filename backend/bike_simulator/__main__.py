@@ -9,9 +9,11 @@ from typing import Literal
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from bike_simulator import connection, polling
+from bike_simulator import connection, polling, sensors
 from bike_simulator.bike import Bike
+from bike_simulator.theft import TheftUnit, load_area
 from protocol.envelope import derive_bike_mqtt_password
+from theft_detection.detector import Config, Rule
 
 
 class BikeSettings(BaseSettings):
@@ -36,6 +38,16 @@ class BikeSettings(BaseSettings):
     # How often the bike checks an idle MQTT connection. Shorter finds a broken one sooner and costs more traffic.
     mqtt_keepalive: int = Field(60, gt=0)
     state_file: Path | None = None
+    # Theft detection. Off by default, so runs that don't ask for it send exactly the traffic they did before.
+    theft: bool = False
+    detection_rule: Literal["gps_only", "fusion"] = "fusion"
+    # A scenario id from experiments/data/exp2/scenarios, or a short name (theft, tow, knock, wind, jump, drift).
+    scenario: str = ""
+    scenario_dir: Path = Path(__file__).resolve().parents[2] / "experiments" / "data" / "exp2" / "scenarios"
+    scenario_speed: float = Field(1.0, gt=0)
+    # Where the bike is parked: Spot 1 by default, where B001 is seeded.
+    home_lat: float = 6.90229808309589
+    home_lon: float = 79.8611393067421
 
 
 async def connect(bike: Bike, settings: BikeSettings) -> None:
@@ -64,7 +76,29 @@ def main() -> None:
     state_file = settings.state_file or Path(".bike-state") / f"{settings.id}.json"
     bike = Bike(settings.id, settings.key if settings.signing else None, state_file)
     with suppress(KeyboardInterrupt):
-        asyncio.run(connect(bike, settings))
+        asyncio.run(start(bike, settings, state_file))
+
+
+async def start(bike: Bike, settings: BikeSettings, state_file: Path) -> None:
+    if not (settings.theft or settings.scenario):
+        await connect(bike, settings)
+        return
+    unit = theft_unit(bike, settings, state_file)
+    # Detection runs on its own, so the siren still sounds while the connection is down.
+    async with asyncio.TaskGroup() as tasks:
+        tasks.create_task(unit.run())
+        tasks.create_task(connect(bike, settings))
+
+
+def theft_unit(bike: Bike, settings: BikeSettings, state_file: Path) -> TheftUnit:
+    home = (settings.home_lat, settings.home_lon)
+    area, margin = load_area(settings.api_url, state_file.with_suffix(".area.json"), settings.api_ca or None)
+    config = Config(rule=Rule(settings.detection_rule), service_area=area,
+                    **({"geofence_margin_m": margin} if margin is not None else {}))
+    scenario = sensors.load(settings.scenario, settings.scenario_dir, home) if settings.scenario else None
+    logging.getLogger(__name__).info("theft detection on: edge, rule %s, scenario %s", settings.detection_rule,
+                                     scenario.id if scenario else "none")
+    return TheftUnit(bike, config, home, scenario, settings.scenario_speed)
 
 
 if __name__ == "__main__":

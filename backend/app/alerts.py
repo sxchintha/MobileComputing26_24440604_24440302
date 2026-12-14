@@ -1,0 +1,132 @@
+"""Theft alerts from bikes, and the alerts the backend raises itself (contact lost).
+
+Like reconcile.py, every change locks the bike row first, so changes to one bike happen one at a time.
+"""
+
+import logging
+import uuid
+from datetime import UTC, datetime, timedelta
+
+from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.commands import from_ms, to_ms
+from app.config import settings
+from app.db import SessionLocal
+from app.models import OPEN_ALERT_STATUSES, Alert, AlertPosition, Bike
+from app.park import release_spots
+from app.reconcile import lock_bike_row
+from protocol.bodies import AlertAckBody, AlertBody, AlertType, AlertUpdateBody, HealthBody
+from protocol.envelope import Envelope, MessageType, derive_bike_key, sign
+
+logger = logging.getLogger(__name__)
+
+# Alerts that mean a parked bike is being stolen: the bike is frozen and can't be rented.
+FREEZING = {AlertType.MOTION_THEFT, AlertType.GEOFENCE_EXIT_PARKED}
+# A parked bike that has sent no heartbeat for this long raises contact_lost.
+CONTACT_LOST_SECONDS = 120
+ALERT_ACK_TTL_SECONDS = 30
+
+
+async def record_alert(session: AsyncSession, bike_code: str, seq: int, body: AlertBody, now: datetime) -> int | None:
+    """Store an ALERT once, however often the bike resends it. Returns the alert's id."""
+    bike = await lock_bike_row(session, bike_code)
+    if bike is None:
+        return None
+    alert_id = await session.scalar(
+        insert(Alert)
+        .values(
+            bike_id=bike.id, seq=seq, type=body.alert_type.value, status="open", decided_on=body.decided_on,
+            rule=body.rule, ride_id=body.ride_id, detected_at=from_ms(body.detected_at), received_at=now,
+            lat=body.lat, lon=body.lon, distance_m=body.distance_m, siren_on=body.siren_on,
+        )
+        .on_conflict_do_nothing(index_elements=[Alert.bike_id, Alert.seq])
+        .returning(Alert.id)
+    )
+    if alert_id is None:  # a resend: already stored
+        alert_id = await session.scalar(select(Alert.id).where(Alert.bike_id == bike.id, Alert.seq == seq))
+        await session.commit()
+        return alert_id
+    if body.alert_type in FREEZING and bike.status != "in_ride":
+        bike.status = "frozen"
+        await release_spots(session, bike.id)  # the bike has left its spot
+    if body.lat is not None and body.lon is not None:
+        session.add(AlertPosition(alert_id=alert_id, t=from_ms(body.detected_at), lat=body.lat, lon=body.lon))
+        bike.last_lat, bike.last_lon, bike.last_fix_at = body.lat, body.lon, from_ms(body.detected_at)
+    await session.commit()
+    logger.warning("alert %s: %s on bike %s (%s, %s)", alert_id, body.alert_type, bike_code, body.decided_on, body.rule)
+    return alert_id
+
+
+async def record_update(session: AsyncSession, bike_code: str, body: AlertUpdateBody) -> None:
+    bike = await lock_bike_row(session, bike_code)
+    if bike is None:
+        return
+    alert = await session.scalar(select(Alert).where(Alert.bike_id == bike.id, Alert.seq == body.alert_seq))
+    if alert is None:
+        # The update overtook its alert; the alert's own position still arrives with it.
+        await session.commit()
+        return
+    session.add(AlertPosition(alert_id=alert.id, t=from_ms(body.t), lat=body.lat, lon=body.lon, speed_mps=body.speed_mps))
+    alert.siren_on = body.siren_on
+    bike.last_lat, bike.last_lon, bike.last_fix_at = body.lat, body.lon, from_ms(body.t)
+    await session.commit()
+
+
+def alert_ack(bike_code: str, seq: int, alert_id: int, now: datetime) -> Envelope:
+    message = Envelope(
+        msg_id=uuid.uuid4(),
+        bike_id=bike_code,
+        dir="down",
+        type=MessageType.ALERT_ACK,
+        issued_at=to_ms(now),
+        expires_at=to_ms(now + timedelta(seconds=ALERT_ACK_TTL_SECONDS)),
+        body=AlertAckBody(alert_seq=seq, alert_id=alert_id).model_dump(mode="json"),
+    )
+    if not settings.command_signing:
+        return message
+    return sign(message, derive_bike_key(settings.command_master_key, bike_code))
+
+
+async def apply_health(session: AsyncSession, bike_code: str, health: HealthBody, now: datetime) -> None:
+    """Siren health and battery from a STATE or HEARTBEAT. Hearing from the bike closes contact_lost."""
+    bike = await lock_bike_row(session, bike_code)
+    if bike is None:
+        return
+    bike.siren_health = health.siren_health.value
+    bike.battery_pct = health.battery_pct
+    bike.last_heartbeat_at = now
+    lost = await session.scalars(
+        select(Alert).where(Alert.bike_id == bike.id, Alert.type == "contact_lost", Alert.status.in_(OPEN_ALERT_STATUSES))
+    )
+    for alert in lost:
+        alert.status, alert.closed_at = "resolved", now
+        logger.info("bike %s is back in contact; alert %s closed", bike_code, alert.id)
+    await session.commit()
+
+
+async def raise_contact_lost(now: datetime) -> None:
+    """A parked bike with theft detection that went quiet: it may have been taken somewhere with no signal."""
+    deadline = now - timedelta(seconds=CONTACT_LOST_SECONDS)
+    async with SessionLocal() as session:
+        quiet = await session.scalars(
+            select(Bike.lock_id).where(
+                Bike.last_heartbeat_at < deadline, Bike.status.in_(("available", "frozen", "maintenance"))
+            )
+        )
+    for bike_code in quiet.all():
+        async with SessionLocal() as session:
+            bike = await lock_bike_row(session, bike_code)
+            if bike is None or bike.last_heartbeat_at is None or bike.last_heartbeat_at >= deadline:
+                continue
+            already = await session.scalar(
+                select(Alert.id).where(
+                    Alert.bike_id == bike.id, Alert.type == "contact_lost", Alert.status.in_(OPEN_ALERT_STATUSES)
+                )
+            )
+            if already is None:
+                session.add(Alert(bike_id=bike.id, type="contact_lost", status="open", decided_on="backend",
+                                  detected_at=bike.last_heartbeat_at, received_at=now, lat=bike.last_lat, lon=bike.last_lon))
+                logger.warning("contact lost with bike %s (no heartbeat since %s)", bike_code, bike.last_heartbeat_at)
+            await session.commit()

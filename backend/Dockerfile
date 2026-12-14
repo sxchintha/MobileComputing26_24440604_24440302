@@ -15,6 +15,8 @@ COPY alembic.ini ./
 COPY app app
 COPY protocol protocol
 COPY bike_simulator bike_simulator
+# Shared by the bike (edge detection) and the backend (cloud detection).
+COPY theft_detection theft_detection
 COPY migrations migrations
 
 ENV PATH=/srv/.venv/bin:$PATH

@@ -122,22 +122,28 @@ Implementation of the theft detection feature: RQ2 and the service-area geofence
 ## Stage 4: Edge detection, siren, alert and freeze
 
 **Build:**
+- **Off by default.** A bike runs theft detection only with `BIKE_THEFT=true` or a `BIKE_SCENARIO`. Bikes started without them (Experiment 1) send exactly the same traffic as before.
 - **Bike simulator:**
-  - **Sensor replay:** `sensors.py` replays a scenario file, chosen with `BIKE_SCENARIO`.
-  - **Edge detection:** the detector runs while the bike is parked.
-  - **Siren:** `siren.py` covers the chirp, the full siren (logged; plays a sound when available), the on-time and cooldown limits, a tamper flag and a battery reserve.
-  - **On theft:** the siren sounds, tracking mode starts (a position every 5 s), and the bike freezes. A frozen bike acks a normal `UNLOCK` with `rejected_frozen`.
-  - **Alerts:** a signed `ALERT` is stored in a local queue on disk and resent until `ALERT_ACK` arrives.
-  - **Heartbeat:** carries `siren_health` and `battery_pct`.
-- **Topics:** `bikes/{id}/alert` and `bikes/{id}/telemetry`, added to the access rules. Polling bikes use `POST /bikes/{id}/alerts`.
-- **Backend:**
-  - the `Inbox` handles `ALERT`: insert with `ON CONFLICT DO NOTHING`, set `bikes.status = 'frozen'`, store positions, and send `ALERT_ACK` after the commit;
-  - the sweeper raises `contact_lost` when heartbeats stop.
+  - **Sensor replay** ([bike_simulator/sensors.py](../backend/bike_simulator/sensors.py)): replays an Experiment 2 scenario file in real time or faster (`BIKE_SCENARIO_SPEED`). The trace is moved so its parked position lands on the bike's own spot (`BIKE_HOME_LAT`/`BIKE_HOME_LON`, default Spot 1). Short names: `theft`, `tow`, `knock`, `wind`, `jump`, `drift`, `ride_out`; any scenario id also works.
+  - **Edge detection** ([bike_simulator/theft.py](../backend/bike_simulator/theft.py)): the shared detector runs on every sample, independently of the network connection. The service area comes from `GET /geofences/active` at start-up (retried for 20 s, then the cached copy).
+  - **Siren** ([bike_simulator/siren.py](../backend/bike_simulator/siren.py)): chirp and full siren, logged as `SIREN ...`. The bike enforces its own limits: 60 s maximum on-time, 30 s cooldown, 6 starts per hour. A tampered siren never sounds. The siren drains the battery; below 10 % tracking slows to every 30 s.
+  - **On theft:** siren on, bike frozen, tracking positions (`ALERT_UPDATE`) every 5 s. A frozen bike acks `UNLOCK` with `rejected_frozen`; `LOCK` still works.
+  - **Alerts:** a signed `ALERT` is saved in the bike's state file before it is sent and resent every 5 s until a signed `ALERT_ACK` arrives. A forged or malformed `ALERT_ACK` is ignored. `frozen` and unacknowledged alerts survive a reboot.
+  - **Heartbeat:** every 30 s, carrying `siren_health`, `battery_pct` and `frozen`.
+- **Transport:**
+  - MQTT: `bikes/{id}/alert` (QoS 1) and `bikes/{id}/telemetry` (QoS 0), added to the broker access rules. The backend replies with `ALERT_ACK` on `bikes/{id}/cmd`.
+  - HTTP (polling bikes): `POST /bikes/{id}/alerts`; the `ALERT_ACK` comes back in the response.
+- **Backend** ([backend/app/alerts.py](../backend/app/alerts.py)):
+  - `ALERT`: inserted with `ON CONFLICT (bike_id, seq) DO NOTHING`, so a resend is stored once. For `motion_theft` and `geofence_exit_parked` the bike becomes `frozen` and its spot is released. `ALERT_ACK` is sent only after the commit.
+  - `ALERT_UPDATE`: stored in `alert_positions`; updates the bike's last position and the alert's siren state.
+  - `STATE`/`HEARTBEAT` with theft fields: updates `siren_health`, `battery_pct`, `last_heartbeat_at`, and closes an open `contact_lost` alert.
+  - Sweeper: a parked bike with theft detection and no heartbeat for 120 s raises one `contact_lost` alert.
+- **Docker and make:** the image includes `theft_detection`; the bike container mounts the scenarios read-only. `make sim scenario=theft speed=4 rule=fusion` and `make bike id=B001 scenario=theft` start a bike with detection. `make theft-reset` closes B001's alerts, unfreezes it and clears the Docker bike's saved state (development only).
 
 **Check:**
-- `make bike id=B001 scenario=theft`: the bike log shows the chirp then the siren, and an `alerts` row exists.
+- `make sim scenario=theft speed=4`, then `docker compose --profile app logs -f bike`: `SIREN chirp`, `SIREN ON`, `THEFT decided`, `ALERT ... acknowledged`. An `alerts` row exists and B001 is `frozen`.
 - Scanning B001 in the app shows "This bike is unavailable".
-- Under `make netem p=outage`, the siren still sounds and the alert arrives after reconnecting.
+- `make theft-reset`, `make sim scenario=theft speed=4`, then at once `make netem p=outage`: the siren sounds and no alert reaches the database. After `make netem p=clear` the alert arrives.
 
 ## Stage 5: Operator actions
 
