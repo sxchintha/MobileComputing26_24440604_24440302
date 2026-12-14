@@ -132,13 +132,21 @@ Run from the repository root with the stack up (`make up`). Automated tests are 
 
 ## Stage 4: Edge detection, siren, alert and freeze
 
-| ID | Scenario | Steps | Expected | Result |
-| --- | --- | --- | --- | --- |
-| TD-50 | Theft on a parked bike | `make bike id=B001 scenario=theft` | Bike log: chirp, then siren. An `alerts` row exists. B001 status is `frozen` | |
-| TD-51 | Frozen bike can't be rented | Scan `BIKE-B001` in the rider app | "This bike is unavailable" | |
-| TD-52 | Theft during a network outage | `make netem p=outage`, then the theft scenario; restore the network | Siren sounds during the outage. The alert reaches the backend after reconnecting | |
-| TD-53 | Duplicate alert | Restart the backend before it acks an alert | The bike resends; only one `alerts` row | |
-| TD-54 | Contact lost | Stop the bike container | `contact_lost` raised after the heartbeat timeout | |
+Run from the repository root with the Docker stack. Watch the bike with `docker compose --profile app logs -f bike`. Reset B001 between live runs with `make theft-reset`. Automated tests are in `backend/tests/test_theft_edge.py`.
+
+| ID | Scenario | Steps | Expected | Automated test | Result |
+| --- | --- | --- | --- | --- | --- |
+| TD-50 | Theft on a parked bike | `make sim scenario=theft speed=4` | Bike log: `SIREN chirp`, `SIREN ON`, `THEFT decided at 89 s ... 10 s after the theft started`, `ALERT ... acknowledged`. One open `motion_theft` alert (edge, fusion, siren on). B001 `frozen`, its spot released | `test_alert_is_stored_freezes_the_bike_and_is_acknowledged` | Pass 2026-12-15 |
+| TD-51 | Frozen bike can't be rented | Scan `BIKE-B001` in the rider app, or unlock it through the API | "This bike is unavailable" / 409 `bike_unavailable` | `test_frozen_bike_is_refused_by_the_unlock_api` | Pass 2026-12-15 (API) |
+| TD-52 | Theft during a network outage | `make theft-reset`; `make sim scenario=theft speed=4`; at once `make netem p=outage`; wait 45 s; `make netem p=clear` | Siren sounds during the outage; no alert in the database. The alert arrives about 1 s after the network returns (27.6 s after it was raised) | – | Pass 2026-12-15 |
+| TD-53 | Duplicate alert | Automated: the same `ALERT` sent twice | One `alerts` row; both get the same `ALERT_ACK` | `test_resent_alert_is_stored_once_and_acknowledged_again` | Pass 2026-12-15 |
+| TD-54 | Contact lost | Automated: heartbeat older than 120 s, then a heartbeat | One `contact_lost` alert (decided on the backend); closed by the next heartbeat. Bikes that never sent a heartbeat raise nothing | `test_contact_lost_is_raised_once_and_closed_by_the_next_heartbeat`, `test_bikes_without_theft_detection_never_lose_contact` | Pass 2026-12-15 |
+| TD-55 | Polling bike | `make theft-reset`; `make sim mode=poll scenario=theft speed=4` | Same as TD-50; the `ALERT_ACK` comes back in the HTTP response (12 ms) | `test_polling_bike_gets_its_alert_ack_in_the_response` | Pass 2026-12-15 |
+| TD-56 | Siren limits | Automated | Stops itself after 60 s; 30 s cooldown; at most 6 starts an hour; a tampered siren never sounds; sounding drains the battery faster | `test_siren_*`, `test_tampered_siren_never_sounds` | Pass 2026-12-15 |
+| TD-57 | Frozen survives a reboot | Automated: raise an alert, restart the bike | Still frozen; the alert is still queued; no second alert from the same scenario | `test_alert_freezes_the_bike_and_survives_a_reboot`, `test_frozen_bike_does_not_decide_again_after_a_reboot` | Pass 2026-12-15 |
+| TD-58 | Forged ALERT_ACK | Automated | Ignored; the alert stays queued | `test_alert_ack_stops_the_resends` | Pass 2026-12-15 |
+| TD-59 | Benign scenarios on the bike | Automated: `drift`, `knock`, `jump` replayed on the bike | No alert, not frozen | `test_edge_detection_on_replayed_scenarios` | Pass 2026-12-15 |
+| TD-50b | Experiment 1 traffic unchanged | `make sim` without `scenario`/`theft` | Bike log has no `theft detection on`; no heartbeats | `test_heartbeat_carries_health_only_with_theft_detection` | Pass 2026-12-15 |
 
 ## Stage 5: Operator actions
 

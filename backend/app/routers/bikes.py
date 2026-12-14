@@ -85,3 +85,16 @@ async def acks(bike_id: str, request: Request) -> None:
 @router.post("/status", status_code=status.HTTP_204_NO_CONTENT)
 async def report_status(bike_id: str, request: Request) -> None:
     await receive(request, bike_id, "status")
+
+
+@router.post("/alerts")
+async def alerts(bike_id: str, request: Request) -> Response:
+    """ALERT and ALERT_UPDATE from a polling bike. ALERT_ACKs come back in the response."""
+    replies: list[bytes] = []
+
+    async def reply(envelope) -> None:
+        replies.append(encode(envelope))
+
+    if not await request.app.state.inbox.handle(f"bikes/{bike_id}/alert", await request.body(), reply):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "invalid_message")
+    return Response(b'{"replies":[' + b",".join(replies) + b"]}", media_type="application/json")
