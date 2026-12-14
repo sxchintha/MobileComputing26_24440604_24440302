@@ -1,0 +1,164 @@
+# Theft Detection: Test Cases
+
+Test cases for the theft detection feature (RQ2 and the service-area geofence), grouped by implementation stage. Stages are described in [theft-detection-implementation.md](theft-detection-implementation.md).
+
+Each case lists the automated test that covers it, if any, and has a column for recording a manual run.
+
+**Result column:** `Pass`, `Fail` (with a note), or blank if not run yet. Add the date and tester initials, e.g. `Pass 2026-12-15 OM`.
+
+## How to run
+
+All commands run from `backend/`.
+
+| What | Command |
+| --- | --- |
+| Automated Stage 1 tests | `uv run pytest --noconftest tests/test_theft_detection.py -v` |
+| One test | `uv run pytest --noconftest tests/test_theft_detection.py -v -k <test name>` |
+| Demo table | `uv run python -m theft_detection.demo` |
+
+`--noconftest` skips the shared database setup, which Stage 1 tests do not need.
+
+## Shared test data
+
+- **Parking spot (HOME):** 6.9271, 79.8612 (Colombo).
+- **Test service area:** a 400 m × 400 m square centred on HOME. The boundary is 200 m from HOME on each side.
+- **Synthetic traces** (in `theft_detection/demo.py`): one GPS fix per second with Gaussian drift (σ = 3 m), and one accelerometer window every 2 s.
+
+| Trace | Content | Is theft? |
+| --- | --- | --- |
+| Theft | Parked for 30 s, then wheeled away east at 1.3 m/s with strong shaking (2.5 m/s²) | Yes |
+| Drift only | Parked for 10 min, still | No |
+| Multipath jump | Parked and still, but GPS reports a position 35 m away for 8 s | No |
+| Knock | Parked, 4 s of strong shaking (3.0 m/s²), no movement | No |
+| Wind | Parked, steady light shaking (0.4 m/s²) for 5 min | No |
+
+## Default thresholds
+
+| Setting | Value |
+| --- | --- |
+| GPS-only: distance, consecutive fixes | 25 m, 3 |
+| Fusion: motion threshold (spread of \|a\| − g) | 0.8 m/s² |
+| Fusion: sustained motion before chirp | 6 s |
+| Fusion: distance after chirp, consecutive fixes | 10 m, 2 |
+| Fusion: motion alone counts as theft after | 30 s |
+| Fusion: quiet time to return to idle after a chirp | 20 s |
+| Geofence: margin, consecutive fixes | 15 m, 3 |
+| Ride: grace period, outer limit, chirp duration | 120 s, 500 m, 30 s |
+| Stopped check: speed, duration | below 1 km/h (0.28 m/s), 10 s |
+
+## Stage 1: Detector module
+
+### Geometry and sensor processing
+
+| ID | Scenario | Steps | Expected | Automated test | Result |
+| --- | --- | --- | --- | --- | --- |
+| TD-01 | Distance of one degree of latitude | Compute the distance from (0, 0) to (1, 0) | About 111.2 km | `test_haversine_one_degree_latitude` | |
+| TD-02 | Metre offsets convert correctly | Offset HOME by 30 m east and 40 m north, then measure the distance | 50 m (±0.1 m) | `test_offset_round_trip` | |
+| TD-03 | Inside / outside the service area | Check HOME, and a point 300 m east | HOME inside, 200 m from the boundary. A point 250 m east is outside by 50 m | `test_point_in_polygon_and_signed_distance` | |
+| TD-04 | A still bike has no shaking | 4 s of constant gravity readings | 2 windows, both with spread 0 | `test_accel_windows_still_bike_has_no_spread` | |
+| TD-05 | A shaking bike has shaking | Readings alternating ±3 m/s² around gravity | Spread about 3 m/s² | `test_accel_windows_shaking_has_spread` | |
+
+### Parked: GPS-only vs fusion
+
+| ID | Scenario | Steps | Expected | Automated test | Result |
+| --- | --- | --- | --- | --- | --- |
+| TD-06 | Theft, GPS-only rule | Replay the theft trace with GPS-only | One theft, reason `motion_theft` (demo: at 59 s) | `test_theft_is_detected_by_both_rules[gps_only]` | |
+| TD-07 | Theft, fusion rule | Replay the theft trace with fusion | One theft, reason `motion_theft` (demo: at 42 s) | `test_theft_is_detected_by_both_rules[fusion]` | |
+| TD-08 | Fusion warns first and is faster | Replay the theft trace under both rules | Fusion gives a chirp then theft, earlier than GPS-only | `test_fusion_chirps_first_and_detects_sooner` | |
+| TD-09 | No false alarm from drift | Replay the drift trace under both rules | No theft | `test_no_false_alarm_on_benign_traces[*-drift_only]` | |
+| TD-10 | No false alarm from a knock | Replay the knock trace under both rules | No theft | `test_no_false_alarm_on_benign_traces[*-knock]` | |
+| TD-11 | No false alarm from wind | Replay the wind trace under both rules | No theft | `test_no_false_alarm_on_benign_traces[*-wind]` | |
+| TD-12 | GPS jump | Replay the multipath trace under both rules | GPS-only: theft (a false alarm). Fusion: nothing | `test_gps_jump_fools_gps_only_but_not_fusion` | |
+| TD-13 | A knock does not chirp | Replay the knock trace with fusion | No actions at all | `test_knock_does_not_even_chirp` | |
+| TD-14 | Motion with no GPS | Strong shaking for 60 s, no GPS fixes | Chirp, then theft at 30 s or later | `test_long_motion_without_gps_is_theft` | |
+| TD-15 | Calm after a chirp | 10 s of shaking, then 30 s quiet | Chirp, no theft, back to `PARKED_IDLE` | `test_chirp_then_calm_returns_to_idle` | |
+| TD-16 | The detector does not change its input | Call `step` with a shaking sample | Original state unchanged; new state records the motion | `test_step_does_not_change_the_input_state` | |
+
+### Geofence while parked
+
+| ID | Scenario | Steps | Expected | Automated test | Result |
+| --- | --- | --- | --- | --- | --- |
+| TD-17 | Towed out of the area, no shaking | Parked 10 m inside the boundary; fixes 30 m outside | Theft, reason `geofence_exit_parked` | `test_parked_bike_taken_out_of_area_is_theft` | |
+| TD-18 | Drift near the boundary | Parked 5 m inside; GPS wanders up to 5 m outside for 60 s | No actions (within the 15 m margin) | `test_parked_near_boundary_drift_within_margin_is_ignored` | |
+
+### In a ride: leaving the service area
+
+| ID | Scenario | Steps | Expected | Automated test | Result |
+| --- | --- | --- | --- | --- | --- |
+| TD-19 | Ride out and stop | Ride east at 5 m/s for 250 s, out of the area, then stop for 30 s | In order: rider warning, ride chirp (≥ 120 s after the warning), ride siren (≥ 30 s after the chirp), lock pending, lock now. Never locks while moving. Locks only after 10 s stopped | `test_ride_out_of_area_escalates_then_locks_only_when_stopped` | |
+| TD-20 | Far outside skips the grace period | Same ride with the outer limit set to 300 m | Ride chirp comes before the 120 s grace period ends | `test_far_outside_skips_the_grace_period` | |
+| TD-21 | Rider comes back | Ride 300 m east, then back to HOME | Rider warning, then `returned`. Ends in `IN_RIDE` | `test_rider_who_comes_back_is_not_escalated` | |
+| TD-22 | No service area set | Same ride as TD-19 with no area | No actions | `test_ride_without_service_area_never_escalates` | |
+| TD-23 | Cloud "lock when stopped" | Backend command during a ride; ride 20 s, then stop for 20 s | No lock while moving; `lock_now` after the stop | `test_cloud_lock_when_stopped_waits_for_stop` | |
+| TD-24 | End of ride parks the bike | End a ride at a given spot | `PARKED_IDLE`, watching from that spot | `test_end_ride_parks_at_the_given_spot` | |
+
+### Demo
+
+| ID | Scenario | Steps | Expected | Result |
+| --- | --- | --- | --- | --- |
+| TD-25 | Demo table | Run `uv run python -m theft_detection.demo` | 10 rows. All `correct`, except multipath jump with GPS-only, which is `FALSE ALARM`. Fusion detects the theft earlier than GPS-only | |
+
+## Stage 2: Sensor data and offline evaluation
+
+| ID | Scenario | Steps | Expected | Result |
+| --- | --- | --- | --- | --- |
+| TD-30 | Drift statistics | Run `exp2_data.py` | p50 and p95 drift printed and written to `experiments/results/exp2/drift.csv` | |
+| TD-31 | Offline sweep | Run `exp2_offline.py` | `detection.csv` and plots written | |
+| TD-32 | Fusion beats GPS-only on false alarms | Read `detection.csv` | Fusion has fewer false alarms than GPS-only on the knock and wind scenarios | |
+
+## Stage 3: Database and geofence API
+
+| ID | Scenario | Steps | Expected | Result |
+| --- | --- | --- | --- | --- |
+| TD-40 | Migration and seed | `make migrate seed` | Succeeds; one active geofence and one operator user exist | |
+| TD-41 | Geofence API | `curl localhost:8000/geofences/active` | Version and polygon returned | |
+| TD-42 | Role in the login token | Sign in as rider and as operator; decode both tokens | Role claim is `rider` and `operator` | |
+
+## Stage 4: Edge detection, siren, alert and freeze
+
+| ID | Scenario | Steps | Expected | Result |
+| --- | --- | --- | --- | --- |
+| TD-50 | Theft on a parked bike | `make bike id=B001 scenario=theft` | Bike log: chirp, then siren. An `alerts` row exists. B001 status is `frozen` | |
+| TD-51 | Frozen bike can't be rented | Scan `BIKE-B001` in the rider app | "This bike is unavailable" | |
+| TD-52 | Theft during a network outage | `make netem p=outage`, then the theft scenario; restore the network | Siren sounds during the outage. The alert reaches the backend after reconnecting | |
+| TD-53 | Duplicate alert | Restart the backend before it acks an alert | The bike resends; only one `alerts` row | |
+| TD-54 | Contact lost | Stop the bike container | `contact_lost` raised after the heartbeat timeout | |
+
+## Stage 5: Operator actions
+
+| ID | Scenario | Steps | Expected | Result |
+| --- | --- | --- | --- | --- |
+| TD-60 | Silence | `POST /alerts/{id}/silence` with an operator token | Bike log: siren off. Command row acked | |
+| TD-61 | Rider can't act on alerts | Same call with a rider token | 403 | |
+| TD-62 | No token | Same call with no token | 401 | |
+| TD-63 | Resolve | `POST /alerts/{id}/resolve` | B001 can be unlocked from the app again | |
+| TD-64 | Release needs a reason | `POST /alerts/{id}/release` with no reason | Rejected | |
+| TD-65 | Release for the wrong alert | Send `RELEASE` with a different `alert_id` | Bike ignores it and stays frozen | |
+
+## Stage 6: Cloud detection
+
+| ID | Scenario | Steps | Expected | Result |
+| --- | --- | --- | --- | --- |
+| TD-70 | Cloud theft | B001 in cloud mode, theft scenario | Siren sounds on `SIREN_ON` from the backend | |
+| TD-71 | Edge vs cloud in an outage | Outage profile, theft scenario, in each mode | Edge: siren sounds. Cloud: no siren until the network returns | |
+
+## Stage 7: Experiment 2 live runner
+
+| ID | Scenario | Steps | Expected | Result |
+| --- | --- | --- | --- | --- |
+| TD-80 | Smoke run | `make exp2-smoke` | Finishes and writes a summary CSV | |
+
+## Stage 8: Leaving the service area during a ride
+
+| ID | Scenario | Steps | Expected | Result |
+| --- | --- | --- | --- | --- |
+| TD-90 | Ride out of the area | Ride scenario whose route leaves the polygon | Bike log: escalation, then the lock closes after the stop. Ride row has `end_reason = system_theft` and `flagged_for_review = true` | |
+
+## Stage 9: Operator map page and fallbacks
+
+| ID | Scenario | Steps | Expected | Result |
+| --- | --- | --- | --- | --- |
+| TD-100 | Map shows the alert | Run the theft scenario; open `localhost:8000/ops` | The service area, bikes by status, and the new alert | |
+| TD-101 | Database down during a theft | Stop Postgres; run the theft scenario; start Postgres | Siren sounds; the alert is saved after the database returns | |
+| TD-102 | Broker down | Stop Mosquitto; run the theft scenario | The alert arrives over the HTTPS fallback | |
+| TD-103 | Network cut | Cut the bike's network; run the theft scenario; restore | The alert waits in the bike's local queue and arrives after reconnecting | |

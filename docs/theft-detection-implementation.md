@@ -1,0 +1,174 @@
+# Theft Detection: Implementation Stages
+
+Implementation of the theft detection feature: RQ2 and the service-area geofence.
+- **Design:** [theft-detection-plan.md](theft-detection-plan.md).
+- **Scope:** every subject area in the design works end to end. Sub-features are implemented at the minimum level stated in each stage.
+- **Checks:** each stage ends with a check that must pass before the next stage starts.
+- **Commits:** one commit per stage.
+
+## Scope
+
+| Area | Implemented as |
+| --- | --- |
+| Detection rules (GPS-only, fusion, geofence, stopped check) | Full, in one shared module |
+| Edge and cloud detection | Full |
+| Siren, tracking mode, freeze, signed alerts | Full, on the simulated bike |
+| Operator actions (silence, resolve, false alarm, release) | REST endpoints with the operator role, delivered as signed commands |
+| Leaving the service area during a ride | Bike side and backend: escalation, lock at the next stop, ride ended by the system. No app warnings |
+| Operator dashboard | One Leaflet map page: service area, bikes by status, open alerts |
+| Fallbacks | Built into stages 4 to 6; checked manually in stage 9 |
+| Experiment 2 | Offline threshold sweep and live edge vs cloud runs under network profiles |
+
+## Existing components reused
+
+- **Signed envelope:** [backend/protocol/envelope.py](../backend/protocol/envelope.py) already defines:
+  - down types `SIREN_ON`, `SIREN_OFF`, `LOCK_WHEN_STOPPED`, `RELEASE`, `ALERT_ACK`, `CONFIG_UPDATE`;
+  - up types `ALERT`, `ALERT_UPDATE`, `MOTION_TELEMETRY`, `RIDE_TELEMETRY`;
+  - `sign`, `verify` and `derive_bike_key`.
+- **Message bodies:** [backend/protocol/bodies.py](../backend/protocol/bodies.py) has `AckStatus.REJECTED_FROZEN`, and `StateBody` ignores theft-only fields.
+- **Bike simulator:** `Bike.handle_command` in [backend/bike_simulator/bike.py](../backend/bike_simulator/bike.py) checks the signature, duplicates and expiry, saves state to disk, and keeps a `seq` counter. Siren and release commands are handled here.
+- **Backend MQTT bridge:** [backend/app/mqtt.py](../backend/app/mqtt.py):
+  - `read_message` checks the topic, type and signature using `TOPIC_TYPES`;
+  - `Inbox._apply` applies what a bike sends;
+  - `dispatch_pending` sends queued commands; its type filter is widened.
+- **HTTP polling:** `take_pending` in [backend/app/routers/bikes.py](../backend/app/routers/bikes.py) serves polling bikes; its type filter is widened.
+- **Command outbox:** the `commands` table and `add_command` / `build_envelope` in [backend/app/commands.py](../backend/app/commands.py). The table already allows the siren, release and lock-when-stopped command types.
+- **Freeze:** `request_unlock` in [backend/app/unlock.py](../backend/app/unlock.py) refuses any bike whose `status != 'available'`, so `status = 'frozen'` blocks renting. The rider app already shows "This bike is unavailable".
+- **Broker access rules:** [docker/mosquitto/acl](../docker/mosquitto/acl).
+- **Tooling:**
+  - make targets `up`, `migrate`, `seed`, `sim`, `bike`, `test` and `netem`;
+  - the Experiment 1 runner, [experiments/scripts/exp1_unlock.py](../experiments/scripts/exp1_unlock.py), is the pattern for the Experiment 2 runner.
+
+## Stage 1: Detector module
+
+**Build:**
+- **New package** `backend/theft_detection/`:
+  - `geo.py`: haversine distance, point in polygon, distance to the boundary.
+  - `rules.py`:
+    - GPS-only rule: distance from the parked position over *d* for *k* fixes.
+    - Fusion rule: 2 s accelerometer windows (std of |a| − g), sustained motion over *T_sustain*, plus distance over *d_fused*.
+    - Geofence rule: margin plus *k* consecutive fixes.
+    - Stopped check: quiet accelerometer and speed below 1 km/h for 10 s.
+  - `detector.py`: `step(state, sample, cfg) -> (state, actions)` with the states PARKED_IDLE, PARKED_MOTION, SIREN, IN_RIDE, RIDE_ESCALATION and LOCK_PENDING.
+- **Demo command:** `theft_detection/demo.py` replays a built-in theft trace and a drift-only trace.
+
+**Check:**
+- `make test` passes `backend/tests/test_theft_detection.py`.
+- `uv run python -m theft_detection.demo` reports theft for the theft trace and nothing for the drift trace.
+
+## Stage 2: Sensor data and offline evaluation
+
+**Build:**
+- **Data:** `experiments/scripts/exp2_data.py` downloads and converts a public stationary GNSS log (GPS drift) and WISDM (walking and carrying motion). Knock and wind events are synthetic. If a dataset can't be downloaded, a documented synthetic drift model is used instead.
+- **Drift statistics:** p50 and p95, written to `experiments/results/exp2/drift.csv`. The p95 value sets the park radius (`BACKEND_PARK_RADIUS_M`) and the geofence margin.
+- **Labelled scenarios** in `experiments/data/exp2/scenarios/`: theft, drift only, knock, wind, boundary crossing while parked, and leaving the area during a ride.
+- **Offline runner:** `experiments/scripts/exp2_offline.py` sweeps the thresholds and writes `experiments/results/exp2/detection.csv` and plots: detection rate and false-alarm rate (GPS-only vs fusion), and geofence false alarms vs margin.
+
+**Check:**
+- The drift statistics print.
+- The CSV and plots exist.
+- Fusion has fewer false alarms than GPS-only on the knock and wind scenarios.
+
+## Stage 3: Database and geofence API
+
+**Build:**
+- **Alembic migration:**
+  - `bikes`: status `frozen`; columns `detection_mode`, `detection_rule`, `siren_health`, `battery_pct`, `last_heartbeat_at`;
+  - `users.role`;
+  - `rides.end_reason` and `rides.flagged_for_review`;
+  - new tables `geofences`, `alerts` (`UNIQUE(bike_id, seq)`), `alert_positions`, `audit_log`.
+- **Seed data:** a service-area polygon around the seeded spots, and one operator user.
+- **API:**
+  - `GET /geofences/active` returns the version and the polygon;
+  - `create_token` adds a role claim;
+  - a new `require_operator` dependency.
+
+**Check:**
+- `make migrate seed` succeeds.
+- `curl localhost:8000/geofences/active` returns the polygon.
+- `make test` passes.
+
+## Stage 4: Edge detection, siren, alert and freeze
+
+**Build:**
+- **Bike simulator:**
+  - **Sensor replay:** `sensors.py` replays a scenario file, chosen with `BIKE_SCENARIO`.
+  - **Edge detection:** the detector runs while the bike is parked.
+  - **Siren:** `siren.py` covers the chirp, the full siren (logged; plays a sound when available), the on-time and cooldown limits, a tamper flag and a battery reserve.
+  - **On theft:** the siren sounds, tracking mode starts (a position every 5 s), and the bike freezes. A frozen bike acks a normal `UNLOCK` with `rejected_frozen`.
+  - **Alerts:** a signed `ALERT` is stored in a local queue on disk and resent until `ALERT_ACK` arrives.
+  - **Heartbeat:** carries `siren_health` and `battery_pct`.
+- **Topics:** `bikes/{id}/alert` and `bikes/{id}/telemetry`, added to the access rules. Polling bikes use `POST /bikes/{id}/alerts`.
+- **Backend:**
+  - the `Inbox` handles `ALERT`: insert with `ON CONFLICT DO NOTHING`, set `bikes.status = 'frozen'`, store positions, and send `ALERT_ACK` after the commit;
+  - the sweeper raises `contact_lost` when heartbeats stop.
+
+**Check:**
+- `make bike id=B001 scenario=theft`: the bike log shows the chirp then the siren, and an `alerts` row exists.
+- Scanning B001 in the app shows "This bike is unavailable".
+- Under `make netem p=outage`, the siren still sounds and the alert arrives after reconnecting.
+
+## Stage 5: Operator actions
+
+**Build:**
+- **REST endpoints** (operator role): `POST /alerts/{id}/silence`, `/resolve`, `/false-alarm`, and `/release` (reason required). Each writes `audit_log` and queues `SIREN_OFF` or `RELEASE` through `add_command`.
+- **Delivery:** `dispatch_pending` and `take_pending` include these command types, and `build_envelope` gives each type its body.
+- **Bike:** handles `SIREN_OFF`, and handles `RELEASE` only when its `alert_id` matches the open alert.
+
+**Check:**
+- Silence as the operator: the bike log shows the siren off, and the command row is acked.
+- The same call with a rider token returns 403; with no token, 401.
+- After resolve, B001 unlocks again from the app.
+
+## Stage 6: Cloud detection
+
+**Build:**
+- **Bike:** with `detection_mode = 'cloud'`, the bike streams `MOTION_TELEMETRY` and does not decide.
+- **Backend:** runs the same detector on the stream and, on theft, queues `SIREN_ON`. The bike sounds the siren when the command arrives.
+- **Timing:** time from motion to siren is logged in both modes.
+
+**Check:**
+- B001 in cloud mode with the theft scenario: the siren sounds by command.
+- Under the outage profile, edge mode still sounds the siren and cloud mode does not.
+
+## Stage 7: Experiment 2 live runner
+
+**Build:**
+- **Runner:** `experiments/scripts/exp2_live.py` runs the scenarios × {edge, cloud} × {good4g, weak3g, lossy, outage} on bikes in containers.
+- **Measures:** time to siren, siren success during an outage, alerts lost or delayed, and parked telemetry bytes.
+- **Output:** raw data in `experiments/data/exp2/`, summaries in `experiments/results/exp2/`.
+- **Make targets:** `exp2-smoke` and `exp2`.
+
+**Check:**
+- `make exp2-smoke` finishes and writes a summary CSV.
+
+## Stage 8: Leaving the service area during a ride
+
+**Build:**
+- **Bike:** reports its position during a ride (`RIDE_TELEMETRY`). Outside the service area it escalates after the grace period: chirp, then siren.
+- **Backend:**
+  - queues `LOCK_WHEN_STOPPED`;
+  - when the bike reports the lock closed after it stopped, ends the ride with `end_reason = 'system_theft'` and `flagged_for_review = true`.
+- **Bike:** closes the lock only after the stopped check passes.
+
+**Check:**
+- A ride scenario whose route leaves the polygon gives, in order: escalation in the bike log, the lock closed after the stop, and the ride row ended with `system_theft`.
+
+## Stage 9: Operator map page and fallback checks
+
+**Build:**
+- **Page:** a static Leaflet page served at `/ops`. It shows the service area, bikes coloured by status and the open alerts, and refreshes from a JSON endpoint.
+- **Fallback checklist:** a manual checklist in this document covers:
+  - Postgres stopped during a theft (the alert is kept and saved later);
+  - Mosquitto stopped (the HTTPS fallback);
+  - the network cut (the bike's local queue).
+
+**Check:**
+- `localhost:8000/ops` shows a new alert after the theft scenario runs.
+- Each fallback item is run once and its result recorded.
+
+## Interface with the unlock feature
+
+- **Files changed** (additions only): `mqtt.py`, `routers/bikes.py`, `models.py`, the broker access rules and `bike.py`.
+- **Park radius:** the drift p95 from stage 2 sets `BACKEND_PARK_RADIUS_M`.
+- **Rentals:** a frozen bike is refused by the existing unlock check.
