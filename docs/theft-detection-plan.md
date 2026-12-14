@@ -48,7 +48,7 @@ Everything here happens on the bike, with no network needed.
 - Nothing counts as delivered until the backend acks it.
 
 **5. Nobody can trick the bike.**
-- Every command, alert and config is signed with a per-bike HMAC key and carries an ID and an expiry, so it can't be faked or replayed.
+- Every command, alert and config is signed with a per-lock HMAC key and carries an ID and an expiry, so it can't be faked or replayed.
 - Each bike has its own broker credentials and can only use its own topics. Traffic uses TLS.
 - Only operators can silence a siren or release a bike, and every action is logged.
 
@@ -60,12 +60,12 @@ Everything here happens on the bike, with no network needed.
 **7. How it is built.**
 
 ```
-Bike simulator (Python, Docker)         Backend (FastAPI)              Screens
+Lock simulator (Python, Docker)         Backend (FastAPI)              Screens
  sensors → detector → siren, lock  ──►   alerts → PostgreSQL       ──►  Dashboard (Leaflet): map, alerts, actions
             ↑ same Python detector ↑      detector (cloud mode)     ──►  Rider app (React Native): geofence, warnings
 ```
 
-The **same detector code** runs on the bike simulator (edge mode) and on the backend (cloud mode). Only *where* it runs changes, so the comparison is fair.
+The **same detector code** runs on the lock simulator (edge mode) and on the backend (cloud mode). Only *where* it runs changes, so the comparison is fair.
 
 **Start here:** the detector module (three rules, pure Python with tests) and the GPS drift measurement. Everything else depends on the detector, and the unlock feature needs the drift number for its park radius.
 
@@ -106,7 +106,7 @@ These words mean one thing each throughout this document.
 | **Silence** | An operator stops the siren. The alert stays open and the bike stays frozen |
 | **Resolve** | An operator closes the alert. The bike is unfrozen |
 | **Tracking mode** | After a theft decision, the bike reports its position every 5 s (slower on low battery) until the alert is resolved |
-| **Freeze** | While an alert is open, the lock stays closed and the bike refuses any normal `UNLOCK` |
+| **Freeze** | While an alert is open, the lock stays closed and the bike refuses any normal `unlock` |
 | **Lock at next stop** | During a ride, the lock closes only after the bike has stood still for 10 s. It never closes while moving |
 | **Release** | A signed operator command that unlocks a frozen bike, for example for a recovery team |
 | **Parked** | Locked and not in a ride |
@@ -117,7 +117,8 @@ These words mean one thing each throughout this document.
 | **Detector** | The shared Python module that runs the rules |
 | **Edge mode / cloud mode** | The detector runs on the bike controller / on the backend |
 | **Telemetry** | Sensor data the bike sends to the backend |
-| **Bike simulator** | The program that simulates one bike's controller, sensors and actuators. The scope calls it the "lock simulator" (see D6) |
+| **Lock simulator** | The program that simulates one bike's controller, sensors and actuators (the scope's and the code's name) |
+| **Identifiers** | Names in code and messages follow the existing backend (D6). `lock_id` = the ID of the bike controller; `bike_id` = the `bikes` table key; `alarm_on` / `alarm_off` = the commands that turn the siren on and off. Message types are lowercase |
 | **Dashboard** | The operator dashboard (web, Leaflet) |
 | **Rider app** | The React Native app riders use |
 | **Unlock feature** | The other member's feature: unlock, ride and park, plus RQ1 |
@@ -174,7 +175,7 @@ All of these actions are decided and carried out **on the bike**, so they work w
 
 | Situation | What the bike does | What the backend does |
 | --- | --- | --- |
-| **Parked bike stolen** (motion theft or geofence exit) | 1. Chirp, then the full siren. 2. Tracking mode. 3. Freeze: the lock stays closed and a normal `UNLOCK` is refused | Opens the alert, sets `theft_state = alert_open` (no rentals), shows the live trail |
+| **Parked bike stolen** (motion theft or geofence exit) | 1. Chirp, then the full siren. 2. Tracking mode. 3. Freeze: the lock stays closed and a normal `unlock` is refused | Opens the alert, sets `bikes.status = 'frozen'` (no rentals), shows the live trail |
 | **Rider leaves the service area and stays out** (escalation) | 1. Rider app warning, then chirps, then the full siren. 2. Tracking mode. 3. **Lock at next stop:** the lock closes once the bike has stood still for 10 s. 4. Freeze | Ends the ride with `end_reason = system_theft` and flags it for the operator to review. Fare and penalty are the operator's decision |
 | **Bike controller already open when theft is decided** (ghost unlock) | Lock at next stop, then freeze | Same as above, without a ride to end |
 
@@ -185,7 +186,7 @@ All of these actions are decided and carried out **on the bike**, so they work w
 | **Silence** | Siren stops. The bike stays frozen and in tracking mode |
 | **Resolve** | Alert closed. The bike unfreezes, tracking mode stops, and the bike can be rented again |
 | **Mark false alarm** | Same as resolve, and counted in the experiment's false-alarm numbers |
-| **Release** | Signed `RELEASE` command: the frozen bike unlocks (for recovery) and detection is disarmed until the next `LOCK` |
+| **Release** | Signed `release` command: the frozen bike unlocks (for recovery) and detection is disarmed until the next `lock` |
 
 **Rejected options:**
 - *Siren only:* does nothing to stop a rider who keeps the bike.
@@ -196,7 +197,7 @@ All of these actions are decided and carried out **on the bike**, so they work w
 
 ### 2.1 Shared module `backend/theft_detection/`
 
-- **Pure Python** with no I/O, no network and no database. It runs unchanged on the bike simulator and on the backend.
+- **Pure Python** with no I/O, no network and no database. It runs unchanged on the lock simulator and on the backend.
 - **Pure step function**, so it is deterministic, unit-testable and replayable:
 
   ```python
@@ -221,7 +222,7 @@ All of these actions are decided and carried out **on the bike**, so they work w
 - **Geofence:** described in §1. It is checked on every accepted fix, whether the bike is parked or in a ride.
 - **Stopped check (for lock at next stop):** accelerometer standard deviation below a quiet threshold **and** GPS speed below 1 km/h, both for 10 s. It reuses the same features as fusion.
 
-### 2.3 Bike state machine (bike simulator)
+### 2.3 Bike state machine (lock simulator)
 
 ```mermaid
 stateDiagram-v2
@@ -233,16 +234,16 @@ stateDiagram-v2
     WARNING --> SIREN: theft decision
     PARKED_MOTION --> SIREN: theft decision
     PARKED_IDLE --> SIREN: geofence exit
-    SIREN --> SIREN_SILENCED: SIREN_OFF command or timeout
+    SIREN --> SIREN_SILENCED: alarm_off command or timeout
     SIREN_SILENCED --> SIREN: theft again after cooldown
     SIREN_SILENCED --> PARKED_IDLE: operator resolves the alert
-    SIREN_SILENCED --> RELEASED: RELEASE command
-    RELEASED --> PARKED_IDLE: valid LOCK
-    PARKED_IDLE --> IN_RIDE: valid UNLOCK
-    IN_RIDE --> PARKED_IDLE: valid LOCK (ride end)
+    SIREN_SILENCED --> RELEASED: release command
+    RELEASED --> PARKED_IDLE: valid lock
+    PARKED_IDLE --> IN_RIDE: valid unlock
+    IN_RIDE --> PARKED_IDLE: valid lock (ride end)
     IN_RIDE --> RIDE_ESCALATION: geofence escalation
     RIDE_ESCALATION --> IN_RIDE: back inside the service area
-    RIDE_ESCALATION --> PARKED_IDLE: valid LOCK (ride end)
+    RIDE_ESCALATION --> PARKED_IDLE: valid lock (ride end)
     RIDE_ESCALATION --> LOCK_PENDING: full siren reached
     LOCK_PENDING --> SIREN: stopped for 10 s, lock closes
 ```
@@ -255,12 +256,12 @@ stateDiagram-v2
 - **WARNING:** the first stage of the siren. When sustained motion starts, the siren gives two chirps ("this bike is protected") before the rule has decided. Someone who bumps the bike briefly hears a chirp, not the full siren. Chirps are not false alarms.
 - **SIREN:** the full siren is sounding and an alert is open.
 - **SIREN_SILENCED:** the siren has stopped (operator silence or timeout) but the alert is still open.
-- **Alert-open states** (SIREN, SIREN_SILENCED, LOCK_PENDING): **tracking mode** is on, and the bike is **frozen**. A normal `UNLOCK` is rejected with ack status `rejected_frozen`; only `RELEASE` opens the lock.
+- **Alert-open states** (SIREN, SIREN_SILENCED, LOCK_PENDING): **tracking mode** is on, and the bike is **frozen**. A normal `unlock` is rejected with ack status `rejected_frozen`; only `release` opens the lock.
 - **IN_RIDE:** the motion and GPS-only/fusion rules are disarmed. Only the geofence rule runs.
 - **RIDE_ESCALATION:** intermittent chirps for 30 s, then the full siren (§1). The lock stays open.
 - **LOCK_PENDING:** the full siren and tracking mode are on, and the bike waits for the stopped check (§2.2). The lock closes only then, and the bike moves to SIREN, frozen. If the bike never stops, it stays here and keeps tracking.
-- **RELEASED:** an operator has unlocked a frozen bike for recovery. Detection is disarmed until the next `LOCK`.
-- **Source of truth for arming:** the bike controller arms and disarms on the lock's state, which changes only on a validly signed `UNLOCK` or `LOCK`. The backend arms on the bike's last reported lock state, not on its own ride record. This stops a "ghost unlock" (lock open, backend thinks it is closed) from looking like theft in cloud mode.
+- **RELEASED:** an operator has unlocked a frozen bike for recovery. Detection is disarmed until the next `lock`.
+- **Source of truth for arming:** the bike controller arms and disarms on the lock's state, which changes only on a validly signed `unlock` or `lock`. The backend arms on the bike's last reported lock state, not on its own ride record. This stops a "ghost unlock" (lock open, backend thinks it is closed) from looking like theft in cloud mode.
 
 ### 2.4 The siren hardware
 
@@ -268,7 +269,7 @@ stateDiagram-v2
 
 | Part | Owned by | Notes |
 | --- | --- | --- |
-| Bike controller + cellular modem | Shared | Runs the bike firmware (here, the bike simulator). Reads the sensors and drives the actuators |
+| Bike controller + cellular modem | Shared | Runs the bike firmware (here, the lock simulator). Reads the sensors and drives the actuators |
 | Lock | Unlock feature | The motor that opens and closes the wheel lock |
 | **Siren** (piezo, about 100 dB) | **This feature** | Patterns `chirp`, `intermittent`, `full` |
 | Sensors: GPS receiver + accelerometer (on the frame) | This feature (replay) | The bike's position and motion. The accelerometer's motion wake stands in for a hardware interrupt |
@@ -277,8 +278,8 @@ stateDiagram-v2
 
 **What follows from the siren being physical:**
 
-1. **It sounds with no network.** The bike controller drives the siren directly. Edge mode needs nothing from outside. Cloud mode depends on a `SIREN_ON` command reaching the bike, which is why RQ2 compares the two.
-2. **`siren_confirmed` means it really sounded.** The bike controller reads the siren's current draw, so "confirmed" means current flowed, not just that a command arrived. In the bike simulator the siren driver can be set to fail, to test this path.
+1. **It sounds with no network.** The bike controller drives the siren directly. Edge mode needs nothing from outside. Cloud mode depends on a `alarm_on` command reaching the bike, which is why RQ2 compares the two.
+2. **`siren_confirmed` means it really sounded.** The bike controller reads the siren's current draw, so "confirmed" means current flowed, not just that a command arrived. In the lock simulator the siren driver can be set to fail, to test this path.
 3. **Hardware limits on sounding**, which protect the battery and people nearby:
    - At most `siren_timeout_s` continuously (default 120 s).
    - 60 s cooldown before it can sound again.
@@ -288,15 +289,15 @@ stateDiagram-v2
 6. **Self-test.** Every heartbeat includes the siren's health (a low-power, inaudible current check) and the battery level. The dashboard lists bikes with a faulty siren.
 
 **Simulation and demo:**
-- **`SirenActuator` class** in the bike simulator. It models the siren's state, pattern, current draw, timeout, cooldown, hourly cap, tamper loop, a fault switch and battery drain. Every change is logged with a timestamp, and those timestamps are what the experiment measures.
-- **Demo audio:** Docker containers cannot play sound on the Mac. Run one bike simulator directly on macOS so its siren plays through the speaker (`afplay`), with a different sound for each pattern. If time allows, use an ESP32 with a buzzer for one bike (stretch goal).
+- **`SirenActuator` class** in the lock simulator. It models the siren's state, pattern, current draw, timeout, cooldown, hourly cap, tamper loop, a fault switch and battery drain. Every change is logged with a timestamp, and those timestamps are what the experiment measures.
+- **Demo audio:** Docker containers cannot play sound on the Mac. Run one lock simulator directly on macOS so its siren plays through the speaker (`afplay`), with a different sound for each pattern. If time allows, use an ESP32 with a buzzer for one bike (stretch goal).
 - **Dashboard sound:** the dashboard's notification sound is separate from the siren and is labelled as an operator notification.
 
 ## 3. Architecture
 
 ```mermaid
 flowchart LR
-    subgraph Bike["Bike: controller, sensors, siren (bike simulator in Docker, netem)"]
+    subgraph Bike["Bike: controller, sensors, siren (lock simulator in Docker, netem)"]
       R[Sensor replay<br/>GPS + accelerometer scenarios] --> D1[Detector<br/>edge mode]
       D1 --> S[Siren<br/>+ tamper loop]
       S -->|current feedback,<br/>tamper events| D1
@@ -305,7 +306,7 @@ flowchart LR
     end
     Q -->|"MQTT QoS 1<br/>(HTTPS fallback)"| B[Mosquitto]
     B --> API[FastAPI<br/>alert intake, detector in cloud mode,<br/>siren commands]
-    API -->|signed SIREN_ON/OFF,<br/>ALERT_ACK, CONFIG_UPDATE| B
+    API -->|signed alarm_on/OFF,<br/>alert_ack, config_update| B
     API --> PG[(PostgreSQL)]
     API -.->|database down| SP[(Spool file)]
     API -->|WebSocket| Dash[Dashboard<br/>Leaflet]
@@ -313,21 +314,42 @@ flowchart LR
 ```
 
 **Backend choice: FastAPI (Python).**
-- The detector must run on both the bike simulator and the backend. A single Python implementation means the edge vs cloud comparison measures *where* detection runs, not two different implementations.
+- The detector must run on both the lock simulator and the backend. A single Python implementation means the edge vs cloud comparison measures *where* detection runs, not two different implementations.
 - FastAPI is async, which suits many bike connections, WebSockets and `aiomqtt`.
 - The analysis is in Python too.
 
 ## 4. Data model (PostgreSQL)
 
+This feature builds on the tables already in [backend/app/models.py](../backend/app/models.py) and follows their conventions:
+- BigInteger identity IDs and `timestamptz` columns.
+- Allowed values enforced with `one_of(...)` check constraints.
+- Every change shipped as an Alembic migration (`make migration m="…"`).
+
+### 4.1 Existing tables this feature extends
+
+| Table | Already there (unlock feature) | This feature adds |
+| --- | --- | --- |
+| `commands` | `cmd_id` (UUID), `bike_id`, `ride_id`, `type` (`unlock` / `lock` / `alarm_on` / `alarm_off`), `mode` (`mqtt` / `poll` / `longpoll`), `issued_at`, `expires_at`, `delivered_at`, `acked_at`, `ack_status` (`ok` / `expired` / `duplicate` / `bad_sig`), `lock_ts` | `type` values `lock_when_stopped`, `release`, `config_update`. `ack_status` value `rejected_frozen`. Columns `alert_id` (FK → `alerts.id`, nullable) and `issued_by` (FK → `users.id`, nullable; empty for system commands) |
+| `bikes` | `id`, `qr_code`, `lock_id`, `status` (`available` / `in_ride` / `maintenance`), `delivery_mode` (`mqtt` / `poll` / `longpoll`), `lock_state` (`locked` / `unlocked` / `offline`), `last_lat`, `last_lon`, `last_fix_at` | `status` value **`frozen`** (an alert is open). Columns `detection_mode` (`edge` / `cloud`), `detection_rule` (`gps_only` / `fusion`), `rule_params` (JSONB), `last_heartbeat_at`, `geofence_version_acked`, `siren_health` (`ok` / `fault` / `tampered`), `battery_pct` |
+| `rides` | `status` (`pending_unlock` / `active` / `ended` / `failed`), `started_at`, `ended_at`, `end_spot_id`, `fare_cents` | `end_reason` (`rider` / `system_theft`), `flagged_for_review` |
+| `users` | `id`, `email`, `password_hash`, `wallet_cents` | `role` (`rider` / `operator` / `admin`, default `rider`) |
+
+**What is reused rather than built:**
+- **Freeze uses the existing unlock check.** `request_unlock()` in [backend/app/unlock.py](../backend/app/unlock.py) already refuses any bike whose `status != 'available'`, with `409 bike_unavailable`.
+  - Setting `bikes.status = 'frozen'` therefore blocks rentals with no change to the unlock code.
+  - Resolving or releasing the alert sets it back to `available`.
+  - During an in-ride escalation the bike stays `in_ride` until the system ends the ride; then it becomes `frozen`.
+- **Siren, lock-at-next-stop, release and config commands are rows in `commands`.** They get the same ID, expiry, delivery-mode and ack tracking as unlock commands, and Experiment 1's measurement tooling works for them too. `alert_ack` is a reply to the bike, not a tracked command, so it is not stored.
+- **Lock state and last fix** are the existing `bikes.lock_state` and `last_lat` / `last_lon` / `last_fix_at`. When the Last Will arrives, the backend sets `lock_state = 'offline'`.
+
+### 4.2 New tables
+
 | Table | Key columns |
 | --- | --- |
 | `geofences` | `id`, `name`, `polygon` (GeoJSON, JSONB), `margin_m`, `inner_warn_m`, `outer_limit_m`, `grace_s`, `version`, `active` |
-| `alerts` | `id` (UUID generated by the detector), `bike_id`, `kind` (`motion_theft` / `geofence_exit_parked` / `geofence_exit_ride` / `contact_lost` / `siren_tamper`), `rule`, `mode` (edge/cloud), `status` (`open` / `silenced` / `resolved` / `false_alarm` / `released`), `confidence`, `detected_at` (detector clock), `received_at`, `siren_on_at`, `siren_off_at`, `siren_confirmed` (current flowed, not just command acked), `siren_seconds`, `tracking_started_at`, `locked_at_stop_at`, `released_by`, `released_at`, `lat`, `lon`, `seq`, `features` (JSONB). `UNIQUE (bike_id, seq)` |
+| `alerts` | `id` (UUID generated by the detector), `bike_id` (FK → `bikes.id`), `kind` (`motion_theft` / `geofence_exit_parked` / `geofence_exit_ride` / `contact_lost` / `siren_tamper`), `rule`, `mode` (edge/cloud), `status` (`open` / `silenced` / `resolved` / `false_alarm` / `released`), `confidence`, `detected_at` (detector clock), `received_at`, `siren_on_at`, `siren_off_at`, `siren_confirmed` (current flowed, not just command acked), `siren_seconds`, `tracking_started_at`, `locked_at_stop_at`, `released_by`, `released_at`, `lat`, `lon`, `seq`, `features` (JSONB). `UNIQUE (bike_id, seq)` |
 | `alert_positions` | `alert_id`, `ts`, `lat`, `lon`, `accuracy_m` (the live trail on the dashboard map) |
-| `theft_commands` | `command_id`, `bike_id`, `type` (`SIREN_ON` / `SIREN_OFF` / `LOCK_WHEN_STOPPED` / `RELEASE` / `CONFIG_UPDATE`), `issued_by`, `issued_at`, `expires_at`, `acked_at`, `status` (`pending` / `acked` / `expired` / `rejected`) |
-| `audit_log` | `actor_id`, `action`, `target`, `ts`, `details` (silence, resolve, release, geofence edits) |
-| `rides` (addition, owned by the unlock feature) | `end_reason` (`rider` / `system_theft`), `flagged_for_review` |
-| `bikes` (additions) | `theft_state` (`normal` / `alert_open` / `flagged`), `detection_mode`, `detection_rule`, `rule_params` (JSONB), `last_heartbeat_at`, `last_fix`, `geofence_version_acked`, `lock_reported_state`, `siren_health` (`ok` / `fault` / `tampered`), `battery_pct` |
+| `audit_log` | `actor_id` (FK → `users.id`), `action`, `target`, `ts`, `details` (silence, resolve, release, geofence edits) |
 
 All alert writes are idempotent: `INSERT … ON CONFLICT (id) DO NOTHING`.
 
@@ -335,54 +357,81 @@ All alert writes are idempotent: `INSERT … ON CONFLICT (id) DO NOTHING`.
 
 ### 5.1 Envelope (shared with the unlock feature — agree once)
 
+Names follow the existing code. `lock_id` is `bikes.lock_id`, and command fields mirror the `commands` table.
+
+**Downstream (backend → bike), one per `commands` row:**
+
+```json
+{
+  "v": 1,
+  "cmd_id": "uuid",
+  "lock_id": "L017",
+  "dir": "down",
+  "type": "alarm_on",
+  "issued_at": 1764400000.123,
+  "expires_at": 1764400030.123,
+  "body": {},
+  "sig": "hex HMAC-SHA256(per-lock key, canonical JSON of every field except sig)"
+}
+```
+
+**Upstream (bike → backend):**
+
 ```json
 {
   "v": 1,
   "msg_id": "uuid",
-  "bike_id": "B017",
-  "dir": "down",
-  "type": "SIREN_ON",
-  "issued_at": 1764400000.123,
-  "expires_at": 1764400030.123,
+  "lock_id": "L017",
+  "dir": "up",
+  "type": "alert",
+  "issued_at": 1764400000.456,
   "seq": 42,
   "body": {},
-  "sig": "hex HMAC-SHA256(per-bike key, canonical JSON of every field except sig)"
+  "sig": "hex HMAC-SHA256(per-lock key, canonical JSON of every field except sig)"
 }
 ```
 
+- **Field sources:** `cmd_id`, `type`, `issued_at` and `expires_at` are copied from the `commands` row. `lock_id` is `bikes.lock_id`. It is also the bike's MQTT client ID and broker username, and it selects the bike's HMAC key.
 - **Canonical JSON:** sorted keys and no whitespace.
-- **`dir`:** `down` = backend → bike, `up` = bike → backend. It is one of the signed fields, so a captured bike message cannot be replayed back to the bike as if it were a command.
-- **Replay protection:** upstream messages carry a `seq` that increases per bike, which also gives ordering. Downstream messages are protected by `msg_id` plus `expires_at`.
+- **`dir`:** one of the signed fields, so a captured upstream message cannot be replayed back to the bike as if it were a command.
+- **Replay protection:**
+  - Downstream: `cmd_id` (seen-IDs cache) plus `expires_at`.
+  - Upstream: a `seq` that increases per bike, which also gives ordering.
+- **Message `type` values** are lowercase, like `commands.type`.
 
 ### 5.2 Topics and access rules
 
 | Topic | Direction | QoS | This feature's message types |
 | --- | --- | --- | --- |
-| `bikes/{id}/cmd` | backend → bike | 1 | `SIREN_ON`, `SIREN_OFF`, `LOCK_WHEN_STOPPED` (cloud mode), `RELEASE`, `ALERT_ACK` (plus the unlock feature's `UNLOCK` / `LOCK`) |
-| `bikes/{id}/config` | backend → bike, **retained** | 1 | `CONFIG_UPDATE` (geofence, rule, thresholds, version) |
-| `bikes/{id}/alert` | bike → backend | 1 | `ALERT`, `ALERT_UPDATE` (position trail, siren events) |
-| `bikes/{id}/telemetry` | bike → backend | 0 | `MOTION_TELEMETRY` (cloud mode) (plus the unlock feature's ride fixes) |
-| `bikes/{id}/status` | bike → backend, **retained + Last Will** | 1 | `HEARTBEAT`, `STATE` (both carry `siren_state`, `siren_health`, `battery_pct`), Last Will `OFFLINE` |
-| `bikes/{id}/ack` | bike → backend | 1 | Acks for `SIREN_ON` / `SIREN_OFF` / `LOCK_WHEN_STOPPED` / `RELEASE` / `CONFIG_UPDATE`, and `rejected_frozen` for an `UNLOCK` refused while frozen |
+| `locks/{lock_id}/cmd` | backend → bike | 1 | `alarm_on`, `alarm_off`, `lock_when_stopped` (cloud mode), `release`, `alert_ack` (plus the unlock feature's `unlock` / `lock`) |
+| `locks/{lock_id}/config` | backend → bike, **retained** | 1 | `config_update` (geofence, rule, thresholds, version) |
+| `locks/{lock_id}/alert` | bike → backend | 1 | `alert`, `alert_update` (position trail, siren events) |
+| `locks/{lock_id}/telemetry` | bike → backend | 0 | `motion_telemetry` (cloud mode) (plus the unlock feature's ride fixes) |
+| `locks/{lock_id}/status` | bike → backend, **retained + Last Will** | 1 | `heartbeat`, `state` (both carry `siren_state`, `siren_health`, `battery_pct`), Last Will `offline` (backend sets `bikes.lock_state = 'offline'`) |
+| `locks/{lock_id}/ack` | bike → backend | 1 | `ack` with `cmd_id` and an `ack_status` from `commands.ack_status`: `ok` / `expired` / `duplicate` / `bad_sig` / `rejected_frozen` (an `unlock` refused while frozen) |
 
-- **`SIREN_ON` body:** `{ "alert_id", "pattern": "chirp" | "intermittent" | "full", "duration_s" }`. The bike controller limits `duration_s` to the siren's hardware limits (§2.4), whatever the command asks for.
-- **`RELEASE` body:** `{ "alert_id", "reason" }`. The bike accepts it only if `alert_id` matches its open alert.
-- **`LOCK_WHEN_STOPPED` body:** `{ "alert_id" }`. In cloud mode the backend sends it on an in-ride escalation. In edge mode the bike does this by itself.
-- **Response events in `ALERT_UPDATE`:** `{ "tracking": "on" | "off" }`, `{ "lock": "pending" | "closed_at_stop" | "fault" }`.
-- **Siren events in `ALERT_UPDATE`:** `{ "siren": "on" | "off" | "fault" | "tampered", "confirmed": bool, "reason": "timeout" | "command" | "cap" }`.
+**Message bodies:**
+- **`alarm_on`:** `{ "alert_id", "pattern": "chirp" | "intermittent" | "full", "duration_s" }`. The bike controller limits `duration_s` to the siren's hardware limits (§2.4), whatever the command asks for.
+- **`release`:** `{ "alert_id", "reason" }`. The bike accepts it only if `alert_id` matches its open alert.
+- **`lock_when_stopped`:** `{ "alert_id" }`. In cloud mode the backend sends it on an in-ride escalation. In edge mode the bike does this by itself.
+- **Response events in `alert_update`:** `{ "tracking": "on" | "off" }`, `{ "lock": "pending" | "closed_at_stop" | "fault" }`.
+- **Siren events in `alert_update`:** `{ "siren": "on" | "off" | "fault" | "tampered", "confirmed": bool, "reason": "timeout" | "command" | "cap" }`.
+
+**Access rules and other channels:**
 - **Access rules (ACL):** a bike can publish only to its own `alert`, `telemetry`, `status` and `ack` topics, and subscribe only to its own `cmd` and `config`. Only the backend can publish to `cmd` and `config`.
-- **HTTP-mode equivalents** carry the same envelope: `POST /bikes/{id}/alerts`, `GET /bikes/{id}/commands` (polled), `GET /bikes/{id}/config`.
+- **Broker today:** [docker/mosquitto/mosquitto.conf](../docker/mosquitto/mosquitto.conf) still has `allow_anonymous true`. Per-lock credentials, the ACL and TLS arrive with the lock simulator (N2).
+- **HTTP equivalents** (`delivery_mode` `poll` / `longpoll`) carry the same envelope: `GET /locks/{lock_id}/commands` (poll or long-poll), `POST /locks/{lock_id}/alerts`, `GET /locks/{lock_id}/config`.
 
 ## 6. Security
 
 | Threat | Control |
 | --- | --- |
-| Fake `SIREN_OFF` to silence a bike being stolen | Signed commands with a per-bike HMAC key, ID and expiry. The bike keeps a "seen IDs" cache, saved so it survives a reboot. Only the backend can publish to `cmd` |
-| Fake `SIREN_ON` to sound sirens across the fleet | Same controls |
-| Fake `RELEASE` to unlock a frozen bike, or a normal `UNLOCK` sent to a stolen bike | `RELEASE` is signed, needs the operator role, must match the open `alert_id`, and is written to `audit_log`. While frozen, the bike rejects every normal `UNLOCK` |
-| Fake `LOCK_WHEN_STOPPED` to strand riders | Signed like every command. The bike accepts it only in RIDE_ESCALATION, and it never locks while moving |
+| Fake `alarm_off` to silence a bike being stolen | Signed commands with a per-lock HMAC key, ID and expiry. The bike keeps a "seen IDs" cache, saved so it survives a reboot. Only the backend can publish to `cmd` |
+| Fake `alarm_on` to sound sirens across the fleet | Same controls |
+| Fake `release` to unlock a frozen bike, or a normal `unlock` sent to a stolen bike | `release` is signed, needs the operator role, must match the open `alert_id`, and is written to `audit_log`. While frozen, the bike rejects every normal `unlock` |
+| Fake `lock_when_stopped` to strand riders | Signed like every command. The bike accepts it only in RIDE_ESCALATION, and it never locks while moving |
 | Fake alerts to cause false dispatches, or a forged "all clear" | Alerts are HMAC-signed with an increasing `seq`. The backend rejects a bad signature or an old `seq` and counts it as `rejected` |
-| Pushing a huge geofence to switch off geofence theft detection | `CONFIG_UPDATE` is signed and versioned. The bike rejects an unsigned config or an older version. Editing the geofence needs the admin role and is written to `audit_log` |
+| Pushing a huge geofence to switch off geofence theft detection | `config_update` is signed and versioned. The bike rejects an unsigned config or an older version. Editing the geofence needs the admin role and is written to `audit_log` |
 | A rider silencing the siren, resolving alerts or releasing a bike | JWT with a `role` claim. Silence, resolve and release need the `operator` role, and every action is written to `audit_log` |
 | Eavesdropping on bike positions | TLS on MQTT and HTTPS |
 | Privacy | A rider's position is stored only during their own ride. Parked-bike positions are visible to operators only. Alert trails are kept for a fixed time and then deleted (stated in the report) |
@@ -396,23 +445,23 @@ All alert writes are idempotent: `INSERT … ON CONFLICT (id) DO NOTHING`.
 
 | Failure | How it is detected | Behaviour | Measured |
 | --- | --- | --- | --- |
-| **Bike loses network (edge mode)** | Publish fails or no `ALERT_ACK` | The siren sounds with no network needed. The alert and its position trail go into the alert queue on the bike, which is saved to disk. Retries use exponential backoff with jitter. After reconnecting, the queue is sent in `seq` order and the backend drops duplicates | Siren success during outages, alert delivery delay after reconnecting |
-| **Bike loses network (cloud mode)** | The `SIREN_ON` command is not acked before it expires | The command expires, the alert is marked `siren_confirmed = false` and the operator is told. This is the weakness the experiment measures. *(A hybrid mode, where the bike switches to edge mode after X s offline, is possible in production but **disabled during experiments** to keep the comparison clean)* | Siren success in cloud mode during outages |
-| **Broker down, internet up** | MQTT connect fails | The bike sends alerts with `POST /bikes/{id}/alerts` over HTTPS, using the same signed envelope | Count of HTTPS fallback deliveries |
-| **Response failed** (broker accepted the alert, backend never processed it) | No `ALERT_ACK` within a timeout (a QoS 1 PUBACK only proves the *broker* has the message) | The bike keeps retrying until `ALERT_ACK` arrives. The backend sends `ALERT_ACK` **only after a durable write** (database or spool). Duplicates are harmless because writes are idempotent on `alert.id` | Duplicates received vs alerts stored (stored should equal unique) |
+| **Bike loses network (edge mode)** | Publish fails or no `alert_ack` | The siren sounds with no network needed. The alert and its position trail go into the alert queue on the bike, which is saved to disk. Retries use exponential backoff with jitter. After reconnecting, the queue is sent in `seq` order and the backend drops duplicates | Siren success during outages, alert delivery delay after reconnecting |
+| **Bike loses network (cloud mode)** | The `alarm_on` command is not acked before it expires | The command expires, the alert is marked `siren_confirmed = false` and the operator is told. This is the weakness the experiment measures. *(A hybrid mode, where the bike switches to edge mode after X s offline, is possible in production but **disabled during experiments** to keep the comparison clean)* | Siren success in cloud mode during outages |
+| **Broker down, internet up** | MQTT connect fails | The bike sends alerts with `POST /locks/{lock_id}/alerts` over HTTPS, using the same signed envelope | Count of HTTPS fallback deliveries |
+| **Response failed** (broker accepted the alert, backend never processed it) | No `alert_ack` within a timeout (a QoS 1 PUBACK only proves the *broker* has the message) | The bike keeps retrying until `alert_ack` arrives. The backend sends `alert_ack` **only after a durable write** (database or spool). Duplicates are harmless because writes are idempotent on `alert.id` | Duplicates received vs alerts stored (stored should equal unique) |
 | **Backend loses the database** | `pool_pre_ping` fails or the circuit breaker opens | Alerts go to an append-only **spool file** (SQLite in a backend volume) and are acked from there. They are still pushed to the dashboard over WebSocket, so the operator sees them. A drainer copies the spool into PostgreSQL (`ON CONFLICT DO NOTHING`) after the database recovers. `/health` reports `db: down` and the dashboard shows a "degraded" banner | Alerts lost during a database outage (target: 0) |
 | **Backend down entirely** | Bike retries fail on both MQTT and HTTPS | Edge mode: the siren still sounds and the alert waits in the alert queue on the bike. The broker's persistent session holds QoS 1 messages until the backend reconnects | — |
-| **Siren command lost or late** | No ack before `expires_at` | The backend reissues with a **new** `msg_id` while the alert is open. A late original is rejected because it has expired. The siren stops at `siren_timeout_s` even if `SIREN_OFF` never arrives | Expired and rejected command counts |
+| **Siren command lost or late** | No ack before `expires_at` | The backend reissues with a **new** `msg_id` while the alert is open. A late original is rejected because it has expired. The siren stops at `siren_timeout_s` even if `alarm_off` never arrives | Expired and rejected command counts |
 | **Duplicate or replayed messages** | Seen `msg_id` (downstream), old `seq` (upstream) | Dropped and counted | Rejected count |
 | **Siren fault** (no current while it should be sounding) | Current feedback | `siren_confirmed = false` and a `siren_tamper` alert (or `siren_health = fault` from the self-test). The bike keeps sending alerts and fixes. The dashboard flags the bike for maintenance | Siren-confirmed rate |
 | **Siren cut or casing opened** | Tamper loop breaks | `siren_tamper` alert immediately, even when parked with no motion, and the bike starts reporting fixes | Time to `siren_tamper` alert |
 | **Battery low** | `battery_pct` below a threshold | Telemetry is cut first, and tracking mode slows from 5 s to 30 s. A reserve is kept so the siren can still sound. The low battery is reported in heartbeats | — |
 | **Bike never stops after an in-ride escalation** | Stays in LOCK_PENDING | The lock never closes while the bike is moving. The siren runs within its limits, tracking mode continues, and the operator follows the trail | Time in LOCK_PENDING |
-| **Lock fails to close at the stop** (motor fault) | No lock confirmation | `ALERT_UPDATE` with `lock: fault`. Tracking mode and the siren continue, and the dashboard flags the bike | — |
-| **`RELEASE` or `LOCK_WHEN_STOPPED` lost** | No ack before `expires_at` | Reissued with a new `msg_id` while the alert is open. In edge mode, lock at next stop doesn't need a command anyway | Expired and rejected command counts |
+| **Lock fails to close at the stop** (motor fault) | No lock confirmation | `alert_update` with `lock: fault`. Tracking mode and the siren continue, and the dashboard flags the bike | — |
+| **`release` or `lock_when_stopped` lost** | No ack before `expires_at` | Reissued with a new `msg_id` while the alert is open. In edge mode, lock at next stop doesn't need a command anyway | Expired and rejected command counts |
 | **Siren still sounding after the alert is handled** | — | The bike controller's timeout and hourly cap stop it, with no network needed | — |
 | **Bike controller crash or reboot** | — | State (lock state, armed flag, anchor, alert queue, seen IDs, `seq`, geofence version) is saved to a file and reloaded on start | — |
-| **Bike goes silent** (tamper, battery, destroyed) | Last Will `OFFLINE`, or no heartbeat for 3 intervals | `contact_lost` alert with the last fix. If the bike was in PARKED_MOTION just before, the alert is escalated to probable theft | Time to `contact_lost` alert |
+| **Bike goes silent** (tamper, battery, destroyed) | Last Will `offline`, or no heartbeat for 3 intervals | `contact_lost` alert with the last fix. If the bike was in PARKED_MOTION just before, the alert is escalated to probable theft | Time to `contact_lost` alert |
 | **No fix, or fixes that jump** | Accuracy filter, speed gate | Bad fixes are dropped. Fusion falls back to its no-GPS path (low confidence). GPS-only cannot detect theft here, which is reported as a finding | Detection rate with GPS missing, per rule |
 | **Bike has no geofence yet, or an old one** | Version check | The bike uses its last saved geofence. If it has none, the GPS-only and fusion rules still run. The dashboard shows bikes whose `geofence_version_acked` is behind. The retained `config` topic delivers the latest version on every reconnect | — |
 | **Dashboard WebSocket drops** | `onclose` | Reconnect with backoff, then fetch missed alerts with `GET /alerts?since_id=` | — |
@@ -435,7 +484,7 @@ All alert writes are idempotent: `INSERT … ON CONFLICT (id) DO NOTHING`.
 
 ### 8.2 Dashboard (web, Leaflet)
 
-- **Map:** the geofence, bikes coloured by `theft_state`, and alert markers with a live trail.
+- **Map:** the geofence, bikes coloured by `status`, and alert markers with a live trail.
 - **Alert panel:** kind, rule, mode, confidence, siren status (`sounding` / `confirmed` / `unconfirmed` / `silenced` / `tampered`), and "contact lost" badges.
 - **Bike health:** siren health and battery level for each bike, plus a list of bikes whose siren is faulty or tampered.
 - **Notification sound** for new alerts, labelled as an operator notification. It is separate from the siren.
@@ -447,22 +496,24 @@ All alert writes are idempotent: `INSERT … ON CONFLICT (id) DO NOTHING`.
 
 ### 9.1 What this feature needs from the unlock feature
 
-| # | Item | Why it is needed | Needed by |
-| --- | --- | --- | --- |
-| N1 | **Message envelope + `sign()` / `verify()` helper** (§5.1), canonical JSON rules, per-bike key provisioning | Alerts, siren commands and config use the same signed envelope | Day 1 (agree), Day 3 (code) |
-| N2 | **Topic names, Mosquitto ACL file, per-bike credentials, TLS certificates** | This feature's topics (`alert`, `config`, `status`) must be in the ACL | Day 3 |
-| N3 | **Bike simulator skeleton** (process, MQTT/HTTP client, mode switch, command dispatch) with a **hardware layer**: an `Actuator` interface (their lock, this feature's siren) and a shared `Battery` model | This feature plugs in sensor replay, the detector, `SirenActuator`, the tamper loop and the alert queue. Both features drain the same battery (radio for RQ1, siren for RQ2) | Day 3 |
-| N4 | **Lock events:** `UNLOCK` and `LOCK` accepted by the bike (`bike_id`, `ride_id`, timestamp, last fix when the lock closed) | Arm/disarm detection and set the anchor | Day 3 |
-| N5 | **Ride status API or event** (`ride_id`, `bike_id`, `active`, `started_at`) | Tell `geofence_exit_ride` apart from `geofence_exit_parked` on the backend | Day 4 |
-| N6 | **`bikes` table** (IDs, `mode` mqtt/http) and Alembic migrations that this feature can add columns to | The §4 additions | Day 2 |
-| N7 | **HTTP polling also delivers `SIREN_ON` / `SIREN_OFF`** for bikes in HTTP mode | In cloud mode, siren commands must travel over whichever channel the bike uses. The polling interval adds siren delay, which is worth reporting | Day 4 |
-| N8 | **Auth: JWT with a `role` claim** (`rider` / `operator` / `admin`) and a FastAPI dependency to check it | Silence, resolve and geofence edits | Day 4 |
-| N9 | **netem profile scripts** (good 4G, weak 3G, lossy rural, outage) | Edge vs cloud under the same network profiles as Experiment 1 | Day 6 |
-| N10 | **Rider app ride-screen map component + local storage pattern** | A place to mount the geofence overlay and warnings | Day 6 |
-| N11 | **Unlock API refuses a bike when `bikes.theft_state != 'normal'`**, with error code `BIKE_UNAVAILABLE` | A bike with an open alert must not be rentable | Day 5 |
-| N12 | **Lock actuator supports a local "close when stopped" call** from the theft feature, and confirms the close (or reports a fault) | Lock at next stop is triggered on the bike, not only by a backend command | Day 4 |
-| N13 | **Bike-side freeze:** the `UNLOCK` handler checks the theft feature's frozen flag and acks `rejected_frozen` | Freeze must hold on the bike even if a valid `UNLOCK` arrives | Day 4 |
-| N14 | **System ride end:** end the ride with `end_reason = system_theft` and `flagged_for_review`, with no normal fare logic | A ride ended by lock at next stop | Day 5 |
+"State" says where each item stands against the code merged on 2026-12-01: **in code** (already there), **to build**, or **to agree**.
+
+| # | Item | Why it is needed | State | Needed by |
+| --- | --- | --- | --- | --- |
+| N1 | **Message envelope + `sign()` / `verify()` helper** (§5.1), canonical JSON rules, per-lock key provisioning | Alerts, siren commands and config use the same signed envelope | To agree, then build | Day 1 (agree), Day 3 (code) |
+| N2 | **Topic names (`locks/{lock_id}/…`), Mosquitto ACL file, per-lock credentials, TLS certificates** | This feature's topics (`alert`, `config`, `status`) must be in the ACL | To build (broker is anonymous for now) | Day 3 |
+| N3 | **Lock simulator skeleton** (process, MQTT/HTTP client, mode switch, command dispatch) with a **hardware layer**: an `Actuator` interface (their lock, this feature's siren) and a shared `Battery` model | This feature plugs in sensor replay, the detector, `SirenActuator`, the tamper loop and the alert queue. Both features drain the same battery (radio for RQ1, siren for RQ2) | To build | Day 3 |
+| N4 | **Lock events:** `ack` for `unlock` / `lock` with `cmd_id`, `lock_id`, `lock_ts` and the last fix when the lock closed | Arm/disarm detection and set the anchor | Partly in code (`commands.lock_ts`); message to build | Day 3 |
+| N5 | **Ride status for a bike** | Tell `geofence_exit_ride` apart from `geofence_exit_parked` on the backend | **In code:** read `rides.status = 'active'` for the bike. No new API needed | — |
+| N6 | **`bikes` table + Alembic** that this feature can add columns to | The §4.1 additions | **In code:** `backend/app/models.py`, `backend/migrations/`. This feature writes its own migration | — |
+| N7 | **Poll and long-poll also deliver `alarm_on` / `alarm_off`** (and the new command types) for bikes whose `delivery_mode` is `poll` / `longpoll` | In cloud mode, siren commands must travel over whichever channel the bike uses. The polling interval adds siren delay, which is worth reporting | To build (no poll endpoint yet) | Day 4 |
+| N8 | **Roles:** `users.role`, a `role` claim in `create_token()`, and a `require_role()` dependency next to `current_user` in `backend/app/auth.py` | Silence, resolve, release and geofence edits | To build | Day 4 |
+| N9 | **netem profiles** (good 4G, weak 3G, lossy rural, outage) | Edge vs cloud under the same network profiles as Experiment 1 | **In code:** `experiments/scripts/netem_profile.sh` + router container | — |
+| N10 | **Rider app ride-screen map component + local storage pattern** | A place to mount the geofence overlay and warnings | To build | Day 6 |
+| N11 | **Unlock refuses a frozen bike** | A bike with an open alert must not be rentable | **In code:** `request_unlock()` refuses `status != 'available'` with `409 bike_unavailable`. Only the `frozen` value needs adding (this feature's migration) | — |
+| N12 | **Lock actuator supports a local "close when stopped" call** from the theft feature, and confirms the close (or reports a fault) | Lock at next stop is triggered on the bike, not only by a backend command | To build | Day 4 |
+| N13 | **Bike-side freeze:** the bike's `unlock` handler checks the theft feature's frozen flag and acks `rejected_frozen` | Freeze must hold on the bike even if a valid `unlock` arrives | To build | Day 4 |
+| N14 | **System ride end:** set `rides.status = 'ended'` with `end_reason = 'system_theft'` and `flagged_for_review`, skipping normal fare logic | A ride ended by lock at next stop | To agree, then build | Day 5 |
 
 ### 9.2 What this feature gives the unlock feature
 
@@ -470,12 +521,12 @@ All alert writes are idempotent: `INSERT … ON CONFLICT (id) DO NOTHING`.
 | --- | --- | --- | --- |
 | G1 | **Measured GPS drift** (p50/p95/p99 radius from the stationary datasets) | Sets the **park-validation radius** (scope §Security) and `margin_m` | Day 1–2 |
 | G2 | **Geofence** (GeoJSON) + `margin_m` | Parking spots must be seeded inside the service area, at least `margin_m` from the boundary. Park validation can also reject positions outside the service area | Day 2 |
-| G3 | **GPS replay library** (stationary drift + moving tracks) | The bike simulator also needs it for ride fixes and for the false-rejection tests in park validation | Day 3 |
-| G4 | **New command types** `SIREN_ON`, `SIREN_OFF`, `LOCK_WHEN_STOPPED`, `RELEASE`, `ALERT_ACK`, `CONFIG_UPDATE` and their `body` schemas, plus the `rejected_frozen` ack status | The bike's command dispatcher and the HTTP polling queue must carry them | Day 2 |
-| G5 | **Status messages** `HEARTBEAT`, `STATE` (with `siren_state`, `siren_health`, `battery_pct`), Last Will `OFFLINE` | Ghost-unlock reconciliation can use the bike's reported `STATE`. A bike with a faulty or tampered siren, or a low battery, can be refused for rental (D5) | Day 4 |
-| G6 | **`bikes.theft_state`** + `alert_opened` / `alert_resolved` events | Unlock eligibility (N11) and the dashboard bike layer | Day 5 |
+| G3 | **GPS replay library** (stationary drift + moving tracks) | The lock simulator also needs it for ride fixes and for the false-rejection tests in park validation | Day 3 |
+| G4 | **Alembic migration extending `commands`:** `type` gains `lock_when_stopped`, `release`, `config_update` (`alarm_on` / `alarm_off` already exist); `ack_status` gains `rejected_frozen`; new `alert_id` and `issued_by` columns. Plus the `body` schemas (§5.2) and the `alert_ack` message | The bike's command dispatcher and the poll queue must carry them | Day 2 |
+| G5 | **Status messages** `heartbeat`, `state` (with `siren_state`, `siren_health`, `battery_pct`), Last Will `offline` (sets `bikes.lock_state = 'offline'`) | Ghost-unlock reconciliation can use the bike's reported `state`. A bike with a faulty or tampered siren, or a low battery, can be refused for rental (D5) | Day 4 |
+| G6 | **`bikes.status = 'frozen'`** (migration) + `alert_opened` / `alert_resolved` events | Unlock refusal works through the existing check (N11); the dashboard bike layer | Day 5 |
 | G7 | **`GET /geofences/active`** (versioned, `ETag`) and the **`geofence_exit_ride` event** for the rider's ride | Ride-screen overlay and warnings | Day 5 |
-| G8 | **WebSocket event types** `alert.*`, `bike.theft_state`, `system.degraded` | If the dashboard is shared, both features publish to one WebSocket hub, so the event schema must be agreed | Day 5 |
+| G8 | **WebSocket event types** `alert.*`, `bike.status`, `system.degraded` | If the dashboard is shared, both features publish to one WebSocket hub, so the event schema must be agreed | Day 5 |
 | G9 | **`/health`** reporting database and broker status | Both features can show a degraded state | Day 5 |
 
 ## 10. Experiment 2
@@ -536,7 +587,7 @@ All alert writes are idempotent: `INSERT … ON CONFLICT (id) DO NOTHING`.
 | **Mobile sensing** | GPS + accelerometer fusion, feature extraction, drift and outlier filtering |
 | **Location-based services** | Geofence, anchor, live trail on the map, in-ride geofence warnings |
 | **Context awareness** | Responses depend on whether the bike is parked or in a ride, on motion, and on distance to the boundary. The siren pattern depends on context too: a chirp for a brief bump, a ramp-up under a rider, the full siren for a parked theft. The lock closes only when the bike is stopped |
-| **Mobile security and privacy** | HMAC-signed commands, alerts and config; replay protection; per-bike ACL; TLS; role-based silencing; audit log; limited retention of position data |
+| **Mobile security and privacy** | HMAC-signed commands, alerts and config; replay protection; per-lock ACL; TLS; role-based silencing; audit log; limited retention of position data |
 | **Mobile data sync / offline-first** | Alert queue on the bike with backlog flush; spool file when the database is down; cached geofence in the rider app; dashboard backfill |
 | **Mobile client-server** | REST + WebSocket between the rider app, the dashboard and the backend |
 | **Intermittent connectivity** (measure) | Outage profiles, siren success, alert delivery after reconnecting |
@@ -549,9 +600,9 @@ TinyML (a learned motion classifier on the bike controller in place of the fusio
 | --- | --- | --- |
 | 1 | Nov 30 | Agree §5 and §9 with the unlock feature. Download datasets, run the drift analysis → **G1, G2** |
 | 2 | Dec 1 | Detector: GPS-only, fusion and geofence rules, unit tests, shared test vectors |
-| 3 | Dec 2 | Scenario composer (datasets → labelled scenario files) + replay into the bike simulator |
+| 3 | Dec 2 | Scenario composer (datasets → labelled scenario files) + replay into the lock simulator |
 | 4 | Dec 3 | Bike side: state machine, `SirenActuator` (patterns, limits, current feedback, tamper loop, battery drain), tracking mode, freeze, stopped check + lock at next stop, signed alerts, saved alert queue and state; edge mode end-to-end |
-| 5 | Dec 4 | Backend: idempotent alert intake, spool file, `ALERT_ACK`, detector in cloud mode, siren commands, Last Will / `contact_lost` |
+| 5 | Dec 4 | Backend: idempotent alert intake, spool file, `alert_ack`, detector in cloud mode, siren commands, Last Will / `contact_lost` |
 | 6 | Dec 5 | Dashboard alert layer, silence/resolve/release, WebSocket backfill; netem runs |
 | 7 | Dec 6 | Rider app geofence overlay, warnings and offline cache; fault-injection tests (stop the database, broker, backend; network outage) |
 | 8 | Dec 7 | Freeze. Dry run of the experiment runner |
@@ -564,6 +615,11 @@ TinyML (a learned motion classifier on the bike controller in place of the fusio
 - **D2 — Dashboard owner:** this feature owns the whole dashboard (proposed, since alerts are its main content), and the unlock feature publishes bike, spot and ride events into the WebSocket hub.
 - **D3 — Owner of the shared envelope and `sign()` / `verify()` code:** proposed to be the unlock feature, since RQ1 builds the command channel first.
 - **D4 — One geofence or several:** start with one service area.
-- **D5 — Refuse rental of a bike with a faulty siren or low battery?** Proposed: yes, since an unprotected bike is a theft risk. This changes the unlock eligibility check.
+- **D5 — Refuse rental of a bike with a faulty siren or low battery?** Proposed: yes, since an unprotected bike is a theft risk. It needs no unlock-code change: set `bikes.status = 'maintenance'`, which the existing check already refuses.
+- **D6 — Naming: decided (2026-12-01).** Identifiers follow the existing code:
+  - `lock_id` (the ID of the bike controller) and `locks/{lock_id}/…` topics,
+  - per-lock keys and credentials,
+  - the `commands` table and its lowercase types, including `alarm_on` / `alarm_off` for the siren.
+
+  In prose this document still says bike, bike controller and siren (§0).
 - **D7 — Response to theft: decided (2026-12-01).** Option B: siren, tracking mode, freeze, and lock at next stop during a ride. See "Response to theft" in §1. The unlock feature still needs to agree to N12–N14.
-- **D6 — Naming:** rename the scope's "lock simulator" to "bike simulator", `lock_id` to `bike_id`, and `locks/{id}/…` topics to `bikes/{id}/…`, so that "lock" means only the wheel-lock motor. This must be agreed with the unlock feature.
