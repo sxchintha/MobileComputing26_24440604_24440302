@@ -46,7 +46,7 @@ What the theft detection work (RQ2, branch `ovini`, commits `421f444`–`910aa4f
 | P2 | **Rider app: service-area warnings** (optional) | Not built; wireframes "Near the boundary" and "Outside the service area". The app can fetch `GET /geofences/active` and warn locally |
 | P3 | **Unlock eligibility (decision D5)** | We proposed refusing bikes with `siren_health` faulty/tampered or a low battery. Not built: one extra condition in `request_unlock` if you agree |
 | P4 | **Park validation tests with the 15 m radius** | Count false rejections, as the scope asks |
-| P5 | **Demo video** | Use the flow in [theft-detection-viva-guide.md](theft-detection-viva-guide.md) for the theft part (about 8 min) |
+| P5 | **Demo video** | Use the flow in [theft-detection-use-cases.md](theft-detection-use-cases.md) for the theft part (about 8 min) |
 | P6 | **Report** | RQ2 results and limitations are in the viva guide; the full live run (`make exp2`, about 2.5 h) still has to be run before the numbers are final |
 
 ## 5. Contract summary
