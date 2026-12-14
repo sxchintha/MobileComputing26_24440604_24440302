@@ -117,6 +117,7 @@ services:
       BIKE_SCENARIO_SPEED: ${BIKE_SCENARIO_SPEED:-1}
       BIKE_SCENARIO_DIR: /scenarios
       BIKE_DETECTION_RULE: ${BIKE_DETECTION_RULE:-fusion}
+      BIKE_DETECTION_MODE: ${BIKE_DETECTION_MODE:-edge}
     volumes:
       - bike_state:/data
       - ./docker/mosquitto/certs:/certs:ro

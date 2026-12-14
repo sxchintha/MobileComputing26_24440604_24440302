@@ -11,12 +11,13 @@ from pydantic import ValidationError
 from sqlalchemy import select
 
 from app.alerts import alert_ack, apply_health, record_alert, record_update
+from app.cloud_detection import CloudDetector
 from app.commands import COMMAND_TYPES, build_envelope, from_ms, new_command
 from app.config import settings
 from app.db import SessionLocal
 from app.models import Bike, Command
 from app.reconcile import apply_ack, apply_offline, apply_state
-from protocol.bodies import AckBody, AlertBody, AlertUpdateBody, HealthBody, OfflineBody, StateBody
+from protocol.bodies import AckBody, AlertBody, AlertUpdateBody, HealthBody, MotionTelemetryBody, OfflineBody, StateBody
 from protocol.envelope import (
     Envelope,
     MessageType,
@@ -36,6 +37,7 @@ TOPIC_TYPES = {
     "ack": {MessageType.ACK},
     "status": {MessageType.STATE, MessageType.HEARTBEAT, MessageType.OFFLINE},
     "alert": {MessageType.ALERT, MessageType.ALERT_UPDATE},
+    "telemetry": {MessageType.MOTION_TELEMETRY},
 }
 
 Publish = Callable[[str, bytes, int], Awaitable[None]]
@@ -65,6 +67,7 @@ class Inbox:
 
     def __init__(self) -> None:
         self._latest_status: dict[str, tuple[str, int]] = {}  # bike -> (session_id, seq)
+        self.cloud = CloudDetector()  # cloud-mode theft detection, fed by MOTION_TELEMETRY
 
     async def handle(self, topic: str, payload: bytes, reply: Reply | None = None) -> bool:
         """Apply a message from a bike. False means it was refused. `reply` sends ALERT_ACKs."""
@@ -74,6 +77,8 @@ class Inbox:
         try:
             if message.type in TOPIC_TYPES["alert"]:
                 await self._apply_alert(message, message.seq, reply)
+            elif message.type == MessageType.MOTION_TELEMETRY:
+                await self._apply_telemetry(message)
             else:
                 await self._apply(message, message.seq)
         except ValidationError:
@@ -91,6 +96,13 @@ class Inbox:
         # Acknowledged only after the alert is committed, so the bike resends until it is safely stored.
         if alert_id is not None and reply is not None:
             await reply(alert_ack(message.bike_id, seq, alert_id, now))
+
+    async def _apply_telemetry(self, message: Envelope) -> None:
+        async with SessionLocal() as session:
+            raised = await self.cloud.handle(session, message.bike_id, MotionTelemetryBody.model_validate(message.body),
+                                             datetime.now(UTC))
+        if raised is not None:
+            new_command.set()  # the SIREN_ON goes out at once
 
     async def _apply(self, message: Envelope, seq: int) -> None:
         now = datetime.now(UTC)

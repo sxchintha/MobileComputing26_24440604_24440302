@@ -41,6 +41,8 @@ class BikeSettings(BaseSettings):
     # Theft detection. Off by default, so runs that don't ask for it send exactly the traffic they did before.
     theft: bool = False
     detection_rule: Literal["gps_only", "fusion"] = "fusion"
+    # edge: the bike decides. cloud: it streams its samples and the backend decides.
+    detection_mode: Literal["edge", "cloud"] = "edge"
     # A scenario id from experiments/data/exp2/scenarios, or a short name (theft, tow, knock, wind, jump, drift).
     scenario: str = ""
     scenario_dir: Path = Path(__file__).resolve().parents[2] / "experiments" / "data" / "exp2" / "scenarios"
@@ -96,9 +98,9 @@ def theft_unit(bike: Bike, settings: BikeSettings, state_file: Path) -> TheftUni
     config = Config(rule=Rule(settings.detection_rule), service_area=area,
                     **({"geofence_margin_m": margin} if margin is not None else {}))
     scenario = sensors.load(settings.scenario, settings.scenario_dir, home) if settings.scenario else None
-    logging.getLogger(__name__).info("theft detection on: edge, rule %s, scenario %s", settings.detection_rule,
-                                     scenario.id if scenario else "none")
-    return TheftUnit(bike, config, home, scenario, settings.scenario_speed)
+    logging.getLogger(__name__).info("theft detection on: %s, rule %s, scenario %s", settings.detection_mode,
+                                     settings.detection_rule, scenario.id if scenario else "none")
+    return TheftUnit(bike, config, home, scenario, settings.scenario_speed, mode=settings.detection_mode)
 
 
 if __name__ == "__main__":

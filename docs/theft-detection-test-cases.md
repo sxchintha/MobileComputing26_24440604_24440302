@@ -168,10 +168,18 @@ Operator: `operator@example.com` / `operator-pass`. Get a token with `POST /auth
 
 ## Stage 6: Cloud detection
 
-| ID | Scenario | Steps | Expected | Result |
-| --- | --- | --- | --- | --- |
-| TD-70 | Cloud theft | B001 in cloud mode, theft scenario | Siren sounds on `SIREN_ON` from the backend | |
-| TD-71 | Edge vs cloud in an outage | Outage profile, theft scenario, in each mode | Edge: siren sounds. Cloud: no siren until the network returns | |
+Automated tests are in `backend/tests/test_theft_cloud.py`. Reset B001 between live runs with `make theft-reset`.
+
+| ID | Scenario | Steps | Expected | Automated test | Result |
+| --- | --- | --- | --- | --- | --- |
+| TD-70 | Cloud theft | `make sim scenario=theft speed=4 detect=cloud` | Backend decides at sample t = 89 s (same as edge); bike `SIREN ON (backend)`, siren 13 s after the theft started (1 s batching at 4× replay); alert `cloud`, B001 `frozen` | `test_backend_decides_theft_and_sends_siren_on`, `test_siren_on_from_the_backend_freezes_the_bike` | Pass 2026-12-15 |
+| TD-71 | Edge vs cloud in an outage | As TD-52, with `detect=cloud` | Cloud: no siren and no alert during the outage; after `make netem p=clear` the backend decides and the siren sounds 136 s after the theft started. Edge (TD-52): siren during the outage, 10 s after | – | Pass 2026-12-15 |
+| TD-72 | Benign scenarios in the cloud | Automated: drift, knock, jump streamed | No alert | `test_benign_scenarios_raise_nothing_in_the_cloud` | Pass 2026-12-15 |
+| TD-73 | Cloud bike never decides | Automated | Only `MOTION_TELEMETRY` sent; never frozen by itself | `test_cloud_bike_streams_and_does_not_decide` | Pass 2026-12-15 |
+| TD-74 | Tracking from the stream | Automated | Positions in `alert_positions` while the alert is open | `test_stream_tracks_the_bike_while_the_alert_is_open` | Pass 2026-12-15 |
+| TD-75 | Resolve a cloud alert | Automated: resolve, RELEASE acked, next batch | Bike `available`; the backend's detector is back to watching | `test_resolved_cloud_alert_unfreezes_and_rearms` | Pass 2026-12-15 |
+| TD-76 | Ride telemetry | Automated: bike `in_ride` | No parked-theft alert | `test_in_ride_telemetry_is_ignored_by_the_parked_detector` | Pass 2026-12-15 |
+| TD-77 | Polling and forged telemetry | Automated | Polling `POST /bikes/B001/telemetry` 204; bad signature refused | `test_polling_bike_posts_telemetry`, `test_forged_telemetry_is_refused` | Pass 2026-12-15 |
 
 ## Stage 7: Experiment 2 live runner
 

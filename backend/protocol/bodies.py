@@ -92,3 +92,11 @@ class HealthBody(BaseModel):
     siren_health: SirenHealth
     battery_pct: int
     frozen: bool = False
+
+
+class MotionTelemetryBody(BaseModel):
+    """Cloud detection: the bike's sensor samples, batched. Each sample is [t, lat, lon, speed_mps, accel_std];
+    t is seconds on the bike's sensor clock, and any value but t may be null."""
+
+    rule: str
+    samples: list[list[float | None]]
