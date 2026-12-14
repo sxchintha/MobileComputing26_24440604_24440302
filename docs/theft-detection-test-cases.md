@@ -100,11 +100,18 @@ All commands run from `backend/`.
 
 ## Stage 2: Sensor data and offline evaluation
 
+Run from the repository root. `make exp2-data` downloads about 120 MB on its first run.
+
 | ID | Scenario | Steps | Expected | Result |
 | --- | --- | --- | --- | --- |
-| TD-30 | Drift statistics | Run `exp2_data.py` | p50 and p95 drift printed and written to `experiments/results/exp2/drift.csv` | |
-| TD-31 | Offline sweep | Run `exp2_offline.py` | `detection.csv` and plots written | |
-| TD-32 | Fusion beats GPS-only on false alarms | Read `detection.csv` | Fusion has fewer false alarms than GPS-only on the knock and wind scenarios | |
+| TD-30 | Drift statistics | `make exp2-data` | Prints drift from the parked position and from the surveyed point. `experiments/results/exp2/drift.csv` has one row per phone and session plus an `all` row. Recorded: p50 1.27 m, p95 7.37 m, p99 14.03 m (12 sessions, 202.7 h) | Pass 2026-12-14 |
+| TD-31 | Scenarios composed | Same run; open `experiments/data/exp2/scenarios/index.csv` | 300 scenarios, counts per kind as in the implementation doc | Pass 2026-12-14 |
+| TD-32 | Offline sweep outputs | `make exp2-offline` | `detection.csv`, `detection_by_kind.csv`, `geofence.csv`, `tradeoff.png`, `geofence_margin.png`, `delay.png` written | Pass 2026-12-14 |
+| TD-33 | Fusion beats GPS-only at the defaults | Read the "Default thresholds" table printed by TD-32 | Both detect 40/40 thefts. GPS-only: 27/160 benign scenarios alarm, all GPS jumps. Fusion: 0/160. Median time to siren: GPS-only 24.5 s, fusion 10 s | Pass 2026-12-14 |
+| TD-34 | GPS-only can't match fusion by tuning | Read `detection.csv`, GPS-only rows | GPS-only reaches 0 false alarms only at 50 m, with a median time to siren of 44.5 s or more | Pass 2026-12-14 |
+| TD-35 | Motion threshold too low | Read `detection.csv`, fusion rows with `motion_std` 0.3 and 0.5 | False alarms appear, all from wind: 25/30 wind scenarios at 0.3 and 11/30 at 0.5. Steady wind above the threshold counts as 30 s of continuous motion, which the rule treats as theft. From 0.8 upwards, none | Pass 2026-12-14 |
+| TD-36 | Geofence margin | Read the "Geofence margin" table printed by TD-32 | Parked false alarms near the boundary: 4/40 at 0 m, 0/40 from 15 m (about twice the p95 drift). All 20 tow-outs caught at every margin | Pass 2026-12-14 |
+| TD-37 | Lock never closes while moving | Same table, `ride_exit` columns | 20/20 rides out of the area end locked; 0 locked while moving. Riding along the boundary gives no false warning from a 2 m margin | Pass 2026-12-14 |
 
 ## Stage 3: Database and geofence API
 

@@ -1,0 +1,13 @@
+rule,kind,scenarios,alarms_before_theft_or_benign,detected,chirps,hours
+gps_only,drift_only,40,0,,0,6.67
+gps_only,theft_carry,40,0,40,0,0.98
+gps_only,jostle,30,0,,0,5.0
+gps_only,knock,30,0,,0,5.0
+gps_only,wind,30,0,,0,5.0
+gps_only,multipath,30,27,,0,5.0
+fusion,drift_only,40,0,,0,6.67
+fusion,theft_carry,40,0,40,40,0.98
+fusion,jostle,30,0,,20,5.0
+fusion,knock,30,0,,0,5.0
+fusion,wind,30,0,,0,5.0
+fusion,multipath,30,0,,0,5.0
