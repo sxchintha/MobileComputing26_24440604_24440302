@@ -1,12 +1,12 @@
-# Theft Detection: Use Cases, Demo and Viva Guide
+# Theft Detection: Use Cases
 
-What to show for RQ2 (theft detection and the service-area geofence), in what order, and which numbers to quote. Details: [theft-detection-implementation.md](theft-detection-implementation.md); manual checks: [theft-detection-test-cases.md](theft-detection-test-cases.md).
+The main use cases for RQ2 (theft detection and the service-area geofence), how to run each one, and the key results. Details: [theft-detection-implementation.md](theft-detection-implementation.md); manual checks: [theft-detection-test-cases.md](theft-detection-test-cases.md).
 
 ## The story in 30 seconds
 
 Each bike watches its own GPS and accelerometer. **GPS alone** cries wolf when GPS jumps; **GPS + accelerometer (fusion)** only acts when the bike is really moving, so it is both faster and quieter. The same detector code runs **on the bike (edge)** or **on the backend (cloud)**. Edge keeps working when the network is down and sends 24× less data while parked; cloud needs the network to sound the siren. A **service-area geofence** catches a bike towed away, and during a ride it warns, then chirps, sounds the siren and locks the bike only once it has stopped. All commands (siren off, release, lock when stopped) are **signed, per bike, operator-only and audited**.
 
-## Before the demo (once)
+## Setup (once)
 
 ```bash
 make up migrate seed          # database, broker, router; tables and seed data
@@ -17,7 +17,7 @@ make sim                      # backend + bike B001 in Docker
 - Watch the bike: `docker compose --profile app logs -f bike`.
 - Between runs: `make theft-reset` (development only: closes B001's alerts, ends a test ride, clears the bike's saved state).
 
-## Demo flow (about 8 minutes)
+## Use case walkthrough (about 8 minutes)
 
 | # | Show | Do | Point out |
 | --- | --- | --- | --- |
@@ -54,10 +54,10 @@ make exp2-offline     # threshold sweep, CSVs and plots (~1 min)
 make sim
 make exp2-smoke       # live edge vs cloud, short (~8 min)
 make exp2             # live, full (~2.5 h)
-cd backend && uv run python -m theft_detection.demo   # detector on built-in traces, no Docker
+cd backend && uv run python -m theft_detection.traces   # detector on built-in traces, no Docker
 ```
 
-## Likely questions
+## Common questions
 
 - **Why fusion?** GPS drifts (p95 7.4 m) and sometimes jumps 30+ m. The accelerometer proves the bike is really moving, so fusion can use a smaller distance (10 m) without false alarms, which makes it faster too.
 - **Why edge by default?** The siren must sound when the thief is there, and thieves can be where signal is weak. Edge works with no network, and it is cheaper on data and battery. Cloud is easier to update and audit, but measurably slower to raise the siren under poor networks.

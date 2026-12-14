@@ -288,9 +288,9 @@ stateDiagram-v2
 5. **A thief may try to silence it physically.** If the tamper loop breaks, or the siren draws no current while it should be sounding, the bike sends a `siren_tamper` alert and keeps reporting fixes. The operator knows the bike is being stolen even though it is quiet.
 6. **Self-test.** Every heartbeat includes the siren's health (a low-power, inaudible current check) and the battery level. The dashboard lists bikes with a faulty siren.
 
-**Simulation and demo:**
+**Simulation:**
 - **`SirenActuator` class** in the lock simulator. It models the siren's state, pattern, current draw, timeout, cooldown, hourly cap, tamper loop, a fault switch and battery drain. Every change is logged with a timestamp, and those timestamps are what the experiment measures.
-- **Demo audio:** Docker containers cannot play sound on the Mac. Run one lock simulator directly on macOS so its siren plays through the speaker (`afplay`), with a different sound for each pattern. If time allows, use an ESP32 with a buzzer for one bike (stretch goal).
+- **Siren audio:** Docker containers cannot play sound on the Mac. Run one lock simulator directly on macOS so its siren plays through the speaker (`afplay`), with a different sound for each pattern. If time allows, use an ESP32 with a buzzer for one bike (stretch goal).
 - **Dashboard sound:** the dashboard's notification sound is separate from the siren and is labelled as an operator notification.
 
 ## 3. Architecture
@@ -607,7 +607,7 @@ TinyML (a learned motion classifier on the bike controller in place of the fusio
 | 7 | Dec 6 | Rider app geofence overlay, warnings and offline cache; fault-injection tests (stop the database, broker, backend; network outage) |
 | 8 | Dec 7 | Freeze. Dry run of the experiment runner |
 | — | Dec 8–14 | Run Experiment 2 |
-| — | Dec 15–20 | Analysis, report sections, demo clips |
+| — | Dec 15–20 | Analysis, report sections, video clips |
 
 ## 13. Open decisions
 

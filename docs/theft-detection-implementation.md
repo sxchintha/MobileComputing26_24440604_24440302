@@ -50,11 +50,11 @@ Implementation of the theft detection feature: RQ2 and the service-area geofence
     - Geofence rule: margin plus *k* consecutive fixes.
     - Stopped check: quiet accelerometer and speed below 1 km/h for 10 s.
   - `detector.py`: `step(state, sample, cfg) -> (state, actions)` with the states PARKED_IDLE, PARKED_MOTION, SIREN, IN_RIDE, RIDE_ESCALATION and LOCK_PENDING.
-- **Demo command:** `theft_detection/demo.py` replays a built-in theft trace and a drift-only trace.
+- **Trace command:** `theft_detection/traces.py` replays a built-in theft trace and a drift-only trace.
 
 **Check:**
 - `make test` passes `backend/tests/test_theft_detection.py`.
-- `uv run python -m theft_detection.demo` reports theft for the theft trace and nothing for the drift trace.
+- `uv run python -m theft_detection.traces` reports theft for the theft trace and nothing for the drift trace.
 
 ## Stage 2: Sensor data and offline evaluation
 
@@ -229,7 +229,7 @@ Parked cost: edge 752 B/min (heartbeats), cloud 17,800 B/min (heartbeats + motio
   - Bikes tab: status, siren health, battery, detection mode, last heartbeat.
   - Refreshes every 3 s. If the backend can't be reached it keeps the last data and shows a banner with its time.
 - **API:** `GET /ops/state` (operator): service area, bikes, open alerts. `GET /alerts/{id}` (operator): alert, trail, audit timeline.
-- **Not built (scope cut):** wireframes D3, D5, D6 (alert history filters, ride alert detail, service area editor) and the demo scenario buttons; scenarios are started with `make sim scenario=...`.
+- **Not built (scope cut):** wireframes D3, D5, D6 (alert history filters, ride alert detail, service area editor) and the scenario buttons; scenarios are started with `make sim scenario=...`.
 
 **Check:**
 - Sign in at `localhost:8000/ops`, run `make sim scenario=theft speed=4`: within a few seconds B001 turns red and the alert appears; the trail grows; Silence and Resolve change the card and the bike.

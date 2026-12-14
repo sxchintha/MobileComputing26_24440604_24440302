@@ -20,7 +20,7 @@ from theft_detection import (
     start_ride,
     step,
 )
-from theft_detection.demo import HOME, drift_only, knock, multipath_jump, offset, run, theft, wind
+from theft_detection.traces import HOME, drift_only, knock, multipath_jump, offset, run, theft, wind
 from theft_detection.geo import haversine_m, point_in_polygon, signed_boundary_distance_m
 
 # A 400 m square service area centred on HOME.

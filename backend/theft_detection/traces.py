@@ -1,6 +1,6 @@
 """Replay built-in synthetic traces through both rules and print what the detector decides.
 
-Run from backend/:  uv run python -m theft_detection.demo
+Run from backend/:  uv run python -m theft_detection.traces
 """
 
 import math

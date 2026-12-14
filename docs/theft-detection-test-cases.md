@@ -14,7 +14,7 @@ All commands run from `backend/`.
 | --- | --- |
 | Automated Stage 1 tests | `uv run pytest --noconftest tests/test_theft_detection.py -v` |
 | One test | `uv run pytest --noconftest tests/test_theft_detection.py -v -k <test name>` |
-| Demo table | `uv run python -m theft_detection.demo` |
+| Trace table | `uv run python -m theft_detection.traces` |
 
 `--noconftest` skips the shared database setup, which Stage 1 tests do not need.
 
@@ -22,7 +22,7 @@ All commands run from `backend/`.
 
 - **Parking spot (HOME):** 6.9271, 79.8612 (Colombo).
 - **Test service area:** a 400 m × 400 m square centred on HOME. The boundary is 200 m from HOME on each side.
-- **Synthetic traces** (in `theft_detection/demo.py`): one GPS fix per second with Gaussian drift (σ = 3 m), and one accelerometer window every 2 s.
+- **Synthetic traces** (in `theft_detection/traces.py`): one GPS fix per second with Gaussian drift (σ = 3 m), and one accelerometer window every 2 s.
 
 | Trace | Content | Is theft? |
 | --- | --- | --- |
@@ -62,8 +62,8 @@ All commands run from `backend/`.
 
 | ID | Scenario | Steps | Expected | Automated test | Result |
 | --- | --- | --- | --- | --- | --- |
-| TD-06 | Theft, GPS-only rule | Replay the theft trace with GPS-only | One theft, reason `motion_theft` (demo: at 59 s) | `test_theft_is_detected_by_both_rules[gps_only]` | |
-| TD-07 | Theft, fusion rule | Replay the theft trace with fusion | One theft, reason `motion_theft` (demo: at 42 s) | `test_theft_is_detected_by_both_rules[fusion]` | |
+| TD-06 | Theft, GPS-only rule | Replay the theft trace with GPS-only | One theft, reason `motion_theft` (trace table: at 59 s) | `test_theft_is_detected_by_both_rules[gps_only]` | |
+| TD-07 | Theft, fusion rule | Replay the theft trace with fusion | One theft, reason `motion_theft` (trace table: at 42 s) | `test_theft_is_detected_by_both_rules[fusion]` | |
 | TD-08 | Fusion warns first and is faster | Replay the theft trace under both rules | Fusion gives a chirp then theft, earlier than GPS-only | `test_fusion_chirps_first_and_detects_sooner` | |
 | TD-09 | No false alarm from drift | Replay the drift trace under both rules | No theft | `test_no_false_alarm_on_benign_traces[*-drift_only]` | |
 | TD-10 | No false alarm from a knock | Replay the knock trace under both rules | No theft | `test_no_false_alarm_on_benign_traces[*-knock]` | |
@@ -92,11 +92,11 @@ All commands run from `backend/`.
 | TD-23 | Cloud "lock when stopped" | Backend command during a ride; ride 20 s, then stop for 20 s | No lock while moving; `lock_now` after the stop | `test_cloud_lock_when_stopped_waits_for_stop` | |
 | TD-24 | End of ride parks the bike | End a ride at a given spot | `PARKED_IDLE`, watching from that spot | `test_end_ride_parks_at_the_given_spot` | |
 
-### Demo
+### Trace table
 
 | ID | Scenario | Steps | Expected | Result |
 | --- | --- | --- | --- | --- |
-| TD-25 | Demo table | Run `uv run python -m theft_detection.demo` | 10 rows. All `correct`, except multipath jump with GPS-only, which is `FALSE ALARM`. Fusion detects the theft earlier than GPS-only | |
+| TD-25 | Trace table | Run `uv run python -m theft_detection.traces` | 10 rows. All `correct`, except multipath jump with GPS-only, which is `FALSE ALARM`. Fusion detects the theft earlier than GPS-only | |
 
 ## Stage 2: Sensor data and offline evaluation
 
