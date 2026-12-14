@@ -3,7 +3,8 @@ from sqlalchemy import select
 
 from app.auth import CurrentUser, Session
 from app.models import OPEN_RIDE_STATUSES, Ride
-from app.schemas import RideOut, UnlockIn
+from app.park import request_park
+from app.schemas import ParkIn, RideOut, UnlockIn
 from app.unlock import request_unlock
 
 router = APIRouter(prefix="/rides")
@@ -12,6 +13,11 @@ router = APIRouter(prefix="/rides")
 @router.post("/unlock", status_code=status.HTTP_201_CREATED)
 async def unlock(body: UnlockIn, user: CurrentUser, session: Session) -> RideOut:
     return RideOut.model_validate(await request_unlock(session, user, body.bike_qr))
+
+
+@router.post("/{ride_id}/park", status_code=status.HTTP_202_ACCEPTED)
+async def park(ride_id: int, body: ParkIn, user: CurrentUser, session: Session) -> RideOut:
+    return RideOut.model_validate(await request_park(session, user, ride_id, body.spot_qr))
 
 
 @router.get("/current")

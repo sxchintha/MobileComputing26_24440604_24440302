@@ -138,9 +138,9 @@ class Ride(Base):
 class Command(Base):
     __tablename__ = "commands"
     __table_args__ = (
-        one_of("type", "unlock", "lock", "alarm_on", "alarm_off"),
+        one_of("type", "UNLOCK", "LOCK", "SIREN_ON", "SIREN_OFF", "LOCK_WHEN_STOPPED", "RELEASE", "CONFIG_UPDATE"),
         one_of("mode", "mqtt", "poll", "longpoll"),
-        one_of("ack_status", "ok", "expired", "duplicate", "bad_sig"),
+        one_of("ack_status", "ok", "expired", "duplicate", "bad_sig", "rejected_frozen", "rejected"),
     )
 
     cmd_id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)

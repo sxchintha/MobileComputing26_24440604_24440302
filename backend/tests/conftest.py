@@ -3,6 +3,17 @@ import os
 TEST_DB = "bikeshare_test"
 os.environ["BACKEND_DATABASE_URL"] = f"postgresql+asyncpg://bikeshare:bikeshare@localhost:5432/{TEST_DB}"
 os.environ.setdefault("BACKEND_JWT_SECRET", "test-only-secret-at-least-32-bytes-long")
+# Fixed rather than defaults, so a developer's .env cannot change what the tests check.
+os.environ.update(
+    BACKEND_COMMAND_MASTER_KEY="test-only-master-key",
+    BACKEND_COMMAND_SIGNING="true",
+    BACKEND_COMMAND_TTL_SECONDS="30",
+    BACKEND_ACK_GRACE_SECONDS="5",
+    BACKEND_UNLOCK_QOS="1",
+    BACKEND_MQTT_HOST="localhost",
+    BACKEND_MQTT_PORT="1883",
+    BACKEND_MQTT_CLIENT_ID="bikeshare-backend-test",
+)
 
 import asyncpg  # noqa: E402
 import pytest  # noqa: E402

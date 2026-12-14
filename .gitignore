@@ -4,6 +4,7 @@
 !.env.example
 *.pem
 *.key
+docker/mosquitto/passwd
 
 # Python
 __pycache__/
@@ -13,6 +14,11 @@ venv/
 .pytest_cache/
 .ruff_cache/
 .ipynb_checkpoints/
+.bike-state/
+
+# Trial runs of the experiments, and results set aside by `make exp1-clear`
+experiments/data/smoke/
+experiments/archive/
 
 # Node / React Native
 node_modules/

@@ -14,21 +14,33 @@ MCS4302 Mobile Computing group project: QR scan-to-unlock bike-share with simula
 ## Running locally
 
 ```bash
-cp .env.example .env
-docker compose up -d --build
+cp .env.example .env   # then replace the two change-me secrets
+make up migrate seed
 ```
 
-This starts PostgreSQL (`localhost:5432`), Mosquitto (`localhost:1883`) and a router container.
+This starts PostgreSQL (`localhost:5432`), Mosquitto (`localhost:1883`) and a router container, then creates the database tables and test data. Run the backend (`localhost:8000`, API docs at `/docs`) in one of two ways, not both at once:
+
+- **On the host, for development:** `make api`, and `make bike id=B001` in a second terminal. Network profiles do not affect this bike.
+- **In Docker, with a shaped network:** `make sim` starts the backend and bike B001 in containers. `make logs` follows them and `make down` stops everything.
+
+`make test` runs the backend tests. `make e2e` sends unlocks through the containers under outage and good 4G profiles in each delivery mode; it uses its own database and bike, and removes any running backend and bike containers.
+
+### Delivery modes
+
+A bike gets its commands over MQTT (`mqtt`, the default), by asking over HTTP every few seconds (`poll`), or with HTTP requests the backend holds open for up to 25 s (`longpoll`):
+
+```bash
+make sim mode=poll interval=5
+make bike id=B001 mode=longpoll
+```
+
+Both targets also set the bike's `delivery_mode` in the database, which decides where the backend sends its commands. Run without `mode`, they switch the bike back to MQTT.
 
 ### Network shaping
 
 Locks run on `lock_net` (172.30.0.0/24) and reach the broker (172.31.0.11) and backend on `server_net` (172.31.0.0/24) only through the router (172.30.0.2 / 172.31.0.2). The router applies tc/netem to both directions, because Docker Desktop's kernel has no `ifb` for shaping a container's incoming traffic.
 
-A lock container joins `lock_net`, needs `cap_add: NET_ADMIN`, and at startup sends server traffic through the router and drops its default route so nothing bypasses it:
-
-```bash
-ip route add 172.31.0.0/24 via 172.30.0.2 && ip route del default
-```
+A lock container joins `lock_net`, needs `cap_add: NET_ADMIN`, and at startup sends server traffic through the router and drops its default route so nothing bypasses it (see [entrypoint.sh](backend/bike_simulator/entrypoint.sh)).
 
 Switch the profile for all locks:
 
