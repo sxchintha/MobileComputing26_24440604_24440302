@@ -38,27 +38,31 @@ const RideScreen = () => {
   }, []);
 
   // The ride can end without the rider: the bike left the service area and locked at its next stop.
+  // Checked only while this screen is shown; once the rider opens park and its summary on top,
+  // the parked ride must not send them home from there.
   const rideId = ride?.id;
   const leaving = useRef(false);
-  useEffect(() => {
-    if (!token || rideId === undefined) return;
-    const timer = setInterval(async () => {
-      if (leaving.current) return;
-      try {
-        if ((await getCurrentRide(token)) !== null) return;
-        const ended = await getRide(token, rideId);
-        leaving.current = true;
-        if (ended.end_reason === 'system_theft') {
-          router.replace({ pathname: '/ride-ended', params: { rideId: String(rideId) } });
-        } else {
-          router.replace('/');
+  useFocusEffect(
+    useCallback(() => {
+      if (!token || rideId === undefined) return;
+      const timer = setInterval(async () => {
+        if (leaving.current) return;
+        try {
+          if ((await getCurrentRide(token)) !== null) return;
+          const ended = await getRide(token, rideId);
+          leaving.current = true;
+          if (ended.end_reason === 'system_theft') {
+            router.replace({ pathname: '/ride-ended', params: { rideId: String(rideId) } });
+          } else {
+            router.replace('/');
+          }
+        } catch {
+          // Offline or a failed request: keep the ride screen and try again on the next check.
         }
-      } catch {
-        // Offline or a failed request: keep the ride screen and try again on the next check.
-      }
-    }, CHECK_MS);
-    return () => clearInterval(timer);
-  }, [token, rideId, router]);
+      }, CHECK_MS);
+      return () => clearInterval(timer);
+    }, [token, rideId, router]),
+  );
 
   const startedAt = ride?.started_at ? Date.parse(ride.started_at) : null;
 

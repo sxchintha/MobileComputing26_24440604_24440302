@@ -255,3 +255,5 @@ Two findings, neither a bug:
 - **`end_reason` is empty for a ride the rider parked.** Only the theft path sets it (`system_theft`), and setting it on a normal park would need a change to the parking code. The docs now describe it this way.
 
 On this machine Experiment 1 was run from a temporary copy with the database port changed to 5433, because `e2e_unlock.py` fixes the port at 5432 and another PostgreSQL uses that port here. The repository was not changed for this.
+
+**Bug found afterwards, while tapping through the rider app:** the "Thanks for riding" screen sometimes went straight to the home screen. The ride screen checks every 5 s whether the system has ended the ride, and it kept checking while the park and summary screens were open on top of it, so once the park succeeded it sent the rider home. The check now runs only while the ride screen is shown. Retested on the emulator: the summary stayed up for over 30 s after parking at SPOT-001, and the leave-the-area scenario still switched the ride screen to "Your ride was ended" (after 25 s).
