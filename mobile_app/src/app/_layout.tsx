@@ -11,7 +11,7 @@ const Routes = () => {
   return (
     <Stack
       screenOptions={{
-        title: 'Bike Share',
+        title: 'Rōda',
         headerStyle: { backgroundColor: colors.background },
         headerTintColor: colors.ink,
         headerTitleStyle: { fontWeight: '600' },

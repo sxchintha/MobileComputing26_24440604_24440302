@@ -6,6 +6,7 @@ import { describeError, login } from '../api';
 import { useSession } from '../session';
 import { colors, radius, type } from '../theme';
 import { Banner, Button } from '../ui';
+import { Logo } from '../Logo';
 
 const LoginScreen = () => {
   const { signIn } = useSession();
@@ -30,10 +31,7 @@ const LoginScreen = () => {
     <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
       <ScrollView contentContainerStyle={styles.container} keyboardShouldPersistTaps="handled">
         <View style={styles.brand}>
-          <View style={styles.logo}>
-            <Text style={styles.logoText}>B</Text>
-          </View>
-          <Text style={styles.brandName}>Bike Share</Text>
+          <Logo size={40} />
         </View>
 
         <View style={styles.intro}>
@@ -90,10 +88,7 @@ export default LoginScreen;
 const styles = StyleSheet.create({
   flex: { flex: 1, backgroundColor: colors.background },
   container: { flexGrow: 1, padding: 24, paddingTop: 32, gap: 32 },
-  brand: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-  logo: { width: 40, height: 40, borderRadius: 12, backgroundColor: colors.primary, alignItems: 'center', justifyContent: 'center' },
-  logoText: { color: '#FFFFFF', fontSize: 20, fontWeight: '700' },
-  brandName: { fontSize: 20, fontWeight: '700', color: colors.ink },
+  brand: { alignItems: 'flex-start' },
   intro: { gap: 10 },
   headline: { fontSize: 32, lineHeight: 38, fontWeight: '700', color: colors.ink },
   form: { gap: 16 },
