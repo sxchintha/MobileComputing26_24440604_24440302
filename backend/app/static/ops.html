@@ -206,7 +206,7 @@ document.querySelector("#login form").onsubmit = async (ev) => {
     body: JSON.stringify({ email: f.get("email"), password: f.get("password") }) });
   if (!resp.ok) { err.textContent = "Wrong email or password"; return; }
   const data = await resp.json();
-  const me = await fetch("/auth/me", { headers: { Authorization: `Bearer ${data.token}` } }).then((r) => r.json()).catch(() => ({}));
+  const me = await fetch("/me", { headers: { Authorization: `Bearer ${data.token}` } }).then((r) => r.json()).catch(() => ({}));
   if (me.role !== "operator") { err.textContent = "This account is not an operator"; return; }
   token = data.token; sessionStorage.setItem("opsToken", token);
   document.getElementById("who").textContent = f.get("email");

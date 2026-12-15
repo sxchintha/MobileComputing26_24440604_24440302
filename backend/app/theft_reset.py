@@ -32,6 +32,8 @@ async def reset(bike_code: str) -> None:
         )
         if bike.status in ("frozen", "in_ride", "maintenance"):
             bike.status = "available"
+        # Forget the last heartbeat, so a bike restarted without theft detection is not reported as contact lost.
+        bike.last_heartbeat_at = None
         # Back in its seeded spot, if that spot is free.
         spot = await session.scalar(select(Spot).where(Spot.qr_code == f"SPOT-{bike_code[1:]}"))
         if spot is not None and spot.occupied_by_bike_id is None:
