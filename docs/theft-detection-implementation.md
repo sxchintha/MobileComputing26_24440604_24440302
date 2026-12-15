@@ -120,7 +120,7 @@ The original plan expected fusion to have fewer false alarms than GPS-only on kn
 
 - `bikes` gains the status `frozen`, and the columns `detection_mode` (`edge` or `cloud`, default `edge`), `detection_rule` (`gps_only` or `fusion`, default `fusion`), `siren_health` (`ok`, `faulty`, `tampered` or `unknown`), `battery_pct` and `last_heartbeat_at`.
 - `users` gains `role` (`rider` or `operator`, default `rider`).
-- `rides` gains `end_reason` (`rider` or `system_theft`) and `flagged_for_review`.
+- `rides` gains `end_reason` (`system_theft` when the system ended the ride; empty when the rider parked) and `flagged_for_review`.
 - New tables:
   - `geofences`: the service area as a list of `[lat, lon]` points, with a version and a margin. Only one version can be active at a time.
   - `alerts`: the type, status (`open`, `silenced`, `resolved` or `false_alarm`), where it was decided (`edge`, `cloud` or `backend`) and the position. A unique constraint on (bike, sequence number) makes a resent alert harmless.
