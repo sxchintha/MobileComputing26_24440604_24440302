@@ -233,7 +233,7 @@ This feature builds on the tables already in [backend/app/models.py](../backend/
 | --- | --- | --- |
 | `bikes` | Status value `frozen`. Columns `detection_mode` (`edge` or `cloud`), `detection_rule` (`gps_only` or `fusion`), `siren_health` (`ok`, `faulty`, `tampered` or `unknown`), `battery_pct` and `last_heartbeat_at`. | To freeze a stolen bike and to show each bike's health on the operator page. |
 | `users` | Column `role` (`rider` or `operator`, default `rider`). | Only operators may act on alerts. |
-| `rides` | Columns `end_reason` (`rider` or `system_theft`) and `flagged_for_review`. | To record a ride that the system ended after the rider left the service area. |
+| `rides` | Columns `end_reason` (`system_theft` when the system ended the ride; empty when the rider parked) and `flagged_for_review`. | To record a ride that the system ended after the rider left the service area. |
 | `commands` | Column `alert_id`. The command types `SIREN_ON`, `SIREN_OFF`, `RELEASE` and `LOCK_WHEN_STOPPED` were already allowed. | Theft commands use the same outbox as unlock commands and must name their alert. |
 
 **What is reused rather than rebuilt:**

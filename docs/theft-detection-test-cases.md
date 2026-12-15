@@ -236,3 +236,22 @@ Open `localhost:8000/ops` and sign in as the operator. The automated tests are i
 | ID | Scenario | Steps | Expected | Automated test | Result |
 | --- | --- | --- | --- | --- | --- |
 | TD-120 | An alert decided late in an outage | `exp2_live.py --kinds tow_out --runs 1 --profiles outage` | The siren sounds during the outage, and the alert is stored after the network returns. If the broker's confirmation is lost, the bike logs "not confirmed within 10 s; reconnecting", reconnects and resends. | – | Failed before the fix: for tow_out_001 and 004, the alert was never stored and the cloud never decided. Passed on 2026-12-15 after the fix: in edge mode the alert was stored 32 s after the decision; in cloud mode the siren sounded at 47 s. |
+
+## Full bug test before the merge (2026-12-16)
+
+Run on branch `ovini` before pull request #8 is merged, against the live Docker stack. Each part was run in order.
+
+| Part | What was run | Result |
+| --- | --- | --- |
+| 1. Automated tests | `make test`, the app typecheck (`tsc`) and the app linter (`eslint`) | All 249 backend tests passed and the typecheck passed. The linter found 3 errors in `unlock.tsx` from the restyle (state read and set in a way the hooks rules forbid); they were fixed without changing the unlock timing, and the linter is now clean. |
+| 2. Short experiment runs | `make exp1-smoke` and `make exp2-smoke` | Experiment 1: every unlock succeeded for MQTT and 5 s polling, on good 4G and in an outage, with no expired or rejected commands. Experiment 2: edge sounded the siren at 10 s in both profiles; cloud at 10 s on good 4G and at 47 s in the outage. All four alerts were stored. |
+| 3. Theft use cases through the API | Parked theft, Silence, Resolve, False alarm, Release, leaving the area during a ride, and the 401/403 checks | 23 of 23 checks passed. A stolen bike is frozen and its unlock is refused with `bike_unavailable`; each operator action returns the bike to the right status; a ride that leaves the area ends as `system_theft` and is flagged; another rider cannot read that ride. |
+| 4. Operator page in a browser | TD-100, TD-101 and TD-103 in headless Chromium | All passed. The alert card appeared 23.5 s after the scenario started; Silence and Resolve worked; the "Backend unreachable" banner appeared 1.6 s after the backend stopped and cleared 2.6 s after it restarted. |
+| 5. Recovery | Theft with the database stopped, theft with the broker stopped, and a ride across a backend restart | 10 of 10 checks passed. With either service stopped, the bike still decided theft and sounded the siren; the alert was stored once, 4 s (database) and 1 s (broker) after the service came back. The ride stayed active across the backend restart and parked normally afterwards. |
+
+Two findings, neither a bug:
+
+- **Resolving while a theft recording is still playing raises a new alert a few seconds later**, because the bike is still being moved. This is the expected behaviour. When showing the operator actions, wait for `scenario … finished` in the bike log before pressing Resolve.
+- **`end_reason` is empty for a ride the rider parked.** Only the theft path sets it (`system_theft`), and setting it on a normal park would need a change to the parking code. The docs now describe it this way.
+
+On this machine Experiment 1 was run from a temporary copy with the database port changed to 5433, because `e2e_unlock.py` fixes the port at 5432 and another PostgreSQL uses that port here. The repository was not changed for this.
