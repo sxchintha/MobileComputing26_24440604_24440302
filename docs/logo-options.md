@@ -2,7 +2,9 @@
 
 Design canvas: https://claude.ai/artifact/QTGPabCxUUtQNhewTnuQB8
 
-The canvas is private to its owner until it is shared from its Share menu. The app is still called "Bike Share"; the chosen name replaces it everywhere at the end (app title, sign-in screen, operator page, README, docs).
+The canvas is private to its owner until it is shared from its Share menu.
+
+**Chosen (2026-12-15): Rōda, logo option B ("Wheel ō"), with the current Park green palette.** The logo is built from plain views in [mobile_app/src/Logo.tsx](../mobile_app/src/Logo.tsx) and appears on the sign-in screen. The app's display name (`app.json`), the screen title and the operator page now say Rōda.
 
 Colours match the app's [theme.ts](../mobile_app/src/theme.ts): green `#0B7A55`, ink `#111827`, soft green `#E7F3EE`.
 
@@ -47,8 +49,7 @@ Each palette is shown on Rōda option B, with a main button and the app's fixed 
 
 ## Still to do
 
-- Pick one name, one logo option and one palette.
 - Check that the name is not already in use.
-- Produce final SVG files (app icon, splash screen, operator page, slides) from the chosen option.
+- Produce final image files (app icon, splash screen, slides) from option B.
 
 Fonts: Space Grotesk, Noto Sans Sinhala, Noto Serif Sinhala, Abhaya Libre, Yaldevi and Fraunces (Google Fonts, SIL Open Font License).
