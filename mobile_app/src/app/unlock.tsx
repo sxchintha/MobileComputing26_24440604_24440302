@@ -27,7 +27,7 @@ const UnlockScreen = () => {
   const [phase, setPhase] = useState<Phase>({ state: 'working' });
   const [attempt, setAttempt] = useState(0);
   const [sent, setSent] = useState(false);
-  const [now, setNow] = useState(() => Date.now());
+  const [waitedS, setWaitedS] = useState(0);
   const startedAt = useRef(0);
 
   const run = useCallback(
@@ -36,6 +36,9 @@ const UnlockScreen = () => {
       startedAt.current = Date.now();
       const finish = (next: Phase) => {
         if (!isCancelled()) setPhase(next);
+      };
+      const markSent = () => {
+        if (!isCancelled()) setSent(true);
       };
 
       if (qr) {
@@ -50,8 +53,8 @@ const UnlockScreen = () => {
             return;
           }
         }
+        markSent();
       }
-      if (!isCancelled()) setSent(true);
 
       while (!isCancelled() && Date.now() - startedAt.current < WAIT_LIMIT_MS) {
         try {
@@ -79,6 +82,7 @@ const UnlockScreen = () => {
   const retry = () => {
     setPhase({ state: 'working' });
     setSent(false);
+    setWaitedS(0);
     setAttempt((n) => n + 1);
   };
 
@@ -92,11 +96,11 @@ const UnlockScreen = () => {
 
   useEffect(() => {
     if (phase.state !== 'working') return;
-    const timer = setInterval(() => setNow(Date.now()), 1000);
+    const timer = setInterval(() => {
+      if (startedAt.current) setWaitedS(Math.max(0, Math.round((Date.now() - startedAt.current) / 1000)));
+    }, 1000);
     return () => clearInterval(timer);
   }, [phase.state]);
-
-  const waitedS = startedAt.current ? Math.max(0, Math.round((now - startedAt.current) / 1000)) : 0;
 
   if (phase.state === 'failed' && phase.code === 'bike_unavailable') {
     return (
