@@ -374,7 +374,7 @@ The page is one static HTML file served by the backend, so it needs no separate 
 | G6 | **The `frozen` bike status** | The unlock check refuses it with no code change. |
 | G7 | **`GET /geofences/active`** | The rider app shows the service area. |
 
-The full list of shared files changed, and every line of the unlock feature's code that was rewritten, is in [theft-detection-handover.md](theft-detection-handover.md).
+Every line of the unlock feature's code that was rewritten, and what is left to do, is in [theft-detection-handover.md](theft-detection-handover.md).
 
 ## 10. Experiment 2
 
