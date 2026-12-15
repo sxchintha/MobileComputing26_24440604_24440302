@@ -40,6 +40,7 @@ const Routes = () => {
           }}
         />
         <Stack.Screen name="ending" options={{ title: 'End ride', headerBackVisible: false }} />
+        <Stack.Screen name="ride-ended" options={{ title: 'Ride ended', headerBackVisible: false }} />
       </Stack.Protected>
       <Stack.Protected guard={!token}>
         <Stack.Screen name="login" options={{ headerShown: false }} />

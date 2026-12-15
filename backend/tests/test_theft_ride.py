@@ -18,7 +18,7 @@ from tests.conftest import auth_headers
 from tests.test_bike import KEY, ack_of, command
 from tests.test_theft_edge import HOME, SCENARIOS, bike_row
 from tests.test_theft_operator import deliver
-from tests.test_unlock import RICH, unlock
+from tests.test_unlock import BROKE, RICH, unlock
 from theft_detection.detector import Config, Mode, Rule
 
 AREA = tuple((lat, lon) for lat, lon in service_area())
@@ -95,7 +95,8 @@ def test_parked_bike_refuses_lock_when_stopped(bike):
 
 async def test_backend_ends_the_ride_for_the_system(client, bike):
     unit = ride_unit(bike, "ride_out")
-    resp = await unlock(client, await auth_headers(client, RICH))
+    headers = await auth_headers(client, RICH)
+    resp = await unlock(client, headers)
     assert resp.status_code == 201
     await deliver(bike)  # UNLOCK: the ride starts on the bike and in the database
     assert unit.state.mode == Mode.IN_RIDE
@@ -124,3 +125,15 @@ async def test_backend_ends_the_ride_for_the_system(client, bike):
     assert (alert.type, alert.ride_id, alert.siren_on) == ("geofence_exit_ride", ended.id, True)
     assert lws is not None and lws.ack_status == "ok"
     assert (await bike_row()).status == "frozen"
+    # The rider app reads why the ride ended (TD-110).
+    assert (await client.get("/rides/current", headers=headers)).json() is None
+    seen = (await client.get(f"/rides/{ended.id}", headers=headers)).json()
+    assert (seen["end_reason"], seen["flagged_for_review"]) == ("system_theft", True)
+
+
+async def test_rider_cannot_read_another_riders_ride(client):
+    resp = await unlock(client, await auth_headers(client, RICH))
+    other = await auth_headers(client, BROKE)
+    seen = await client.get(f"/rides/{resp.json()['id']}", headers=other)
+    assert (seen.status_code, seen.json()["detail"]) == (404, "ride_not_found")
+    assert (await client.get("/rides/999999", headers=other)).status_code == 404

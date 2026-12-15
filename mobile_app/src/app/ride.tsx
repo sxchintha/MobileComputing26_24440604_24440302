@@ -1,11 +1,14 @@
 import { useFocusEffect, useRouter } from 'expo-router';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 
-import { describeError, getCurrentRide, Ride } from '../api';
+import { describeError, getCurrentRide, getRide, Ride } from '../api';
 import { useSession } from '../session';
 import { colors, radius, type } from '../theme';
 import { Banner, Button } from '../ui';
+
+// While riding, the app checks every few seconds whether the backend has ended the ride (theft lock).
+const CHECK_MS = 5_000;
 
 const formatElapsed = (ms: number) => {
   const total = Math.max(0, Math.floor(ms / 1000));
@@ -33,6 +36,29 @@ const RideScreen = () => {
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
   }, []);
+
+  // The ride can end without the rider: the bike left the service area and locked at its next stop.
+  const rideId = ride?.id;
+  const leaving = useRef(false);
+  useEffect(() => {
+    if (!token || rideId === undefined) return;
+    const timer = setInterval(async () => {
+      if (leaving.current) return;
+      try {
+        if ((await getCurrentRide(token)) !== null) return;
+        const ended = await getRide(token, rideId);
+        leaving.current = true;
+        if (ended.end_reason === 'system_theft') {
+          router.replace({ pathname: '/ride-ended', params: { rideId: String(rideId) } });
+        } else {
+          router.replace('/');
+        }
+      } catch {
+        // Offline or a failed request: keep the ride screen and try again on the next check.
+      }
+    }, CHECK_MS);
+    return () => clearInterval(timer);
+  }, [token, rideId, router]);
 
   const startedAt = ride?.started_at ? Date.parse(ride.started_at) : null;
 

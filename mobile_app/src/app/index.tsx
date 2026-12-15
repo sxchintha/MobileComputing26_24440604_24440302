@@ -2,7 +2,8 @@ import { useFocusEffect, useRouter } from 'expo-router';
 import { useCallback, useState } from 'react';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
 
-import { ApiError, describeError, getCurrentRide, getMe, Me, Ride } from '../api';
+import { ApiError, describeError, Geofence, getCurrentRide, getGeofence, getMe, Me, Ride } from '../api';
+import { ServiceAreaMap } from '../ServiceAreaMap';
 import { useSession } from '../session';
 import { colors, radius, type } from '../theme';
 import { Banner, Button, Card } from '../ui';
@@ -15,6 +16,7 @@ const HomeScreen = () => {
   const [me, setMe] = useState<Me | null>(null);
   const [ride, setRide] = useState<Ride | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [area, setArea] = useState<Geofence | null>(null);
 
   const load = useCallback(async () => {
     if (!token) return;
@@ -23,6 +25,10 @@ const HomeScreen = () => {
       setMe(meResult);
       setRide(rideResult);
       setError(null);
+      // The map is extra: if the service area can't be loaded, the rest of the screen still works.
+      getGeofence()
+        .then(setArea)
+        .catch(() => undefined);
     } catch (e) {
       if (e instanceof ApiError && e.status === 401) await signOut();
       else setError(describeError(e));
@@ -66,6 +72,13 @@ const HomeScreen = () => {
           </Card>
         )}
 
+        {area && (
+          <View style={styles.areaBlock}>
+            <Text style={type.label}>Service area · {area.name}</Text>
+            <ServiceAreaMap polygon={area.polygon} />
+          </View>
+        )}
+
         <Banner tone="info">
           End your ride at a free parking spot inside the service area. Leaving the area sounds the bike&apos;s siren.
         </Banner>
@@ -99,6 +112,7 @@ const styles = StyleSheet.create({
   rowValue: { fontSize: 16, fontWeight: '600', color: colors.ink },
   rideCard: { borderColor: colors.primary, borderWidth: 2, backgroundColor: colors.primarySoft },
   unlockingCard: { borderColor: colors.border },
+  areaBlock: { gap: 8 },
   footer: {
     padding: 20,
     paddingBottom: 28,

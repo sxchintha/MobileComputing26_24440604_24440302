@@ -216,3 +216,12 @@ Open `localhost:8000/ops` and sign in as `operator@example.com` / `operator-pass
 | TD-104 | Database down during a theft | `make sim scenario=theft speed=4`; `docker compose stop postgres`; 40 s; `docker compose start postgres` | Siren during the outage; alert stored after it, once | – | Pass 2026-12-15 (stored 21 s after the decision) |
 | TD-105 | Broker down during a theft | As TD-104 with `mosquitto` | Siren during the outage; alert delivered after the broker is back | – | Pass 2026-12-15 (21 s) |
 
+## Rider app
+
+| ID | Scenario | Steps | Expected | Automated test | Result |
+| --- | --- | --- | --- | --- | --- |
+| TD-110 | Rider sees why the ride ended | `make theft-reset`; `make sim scenario=ride_out speed=4`; unlock BIKE-B001 in the app and stay on the ride screen | Within 5 s of the bike locking, the app opens "Your ride was ended" with the ride number, end time, fare and "Under review" | `test_backend_ends_the_ride_for_the_system` (API) | Pass 2026-12-15 (API); app check after the backend is rebuilt |
+| TD-111 | Riders only see their own rides | `GET /rides/{id}` with another rider's token, and with an unknown id | 404 `ride_not_found` | `test_rider_cannot_read_another_riders_ride` | Pass 2026-12-15 |
+| TD-112 | Service area on the home screen | Sign in as rider1 | Home shows "Service area · Colombo central" and the dashed polygon on the map | – | Pass 2026-12-15 (emulator) |
+| TD-113 | Map fails to load | Home with `/geofences/active` unreachable | The map block is hidden; wallet, package and Scan to unlock still work | – | |
+
