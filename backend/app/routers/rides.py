@@ -1,4 +1,4 @@
-from fastapi import APIRouter, status
+from fastapi import APIRouter, HTTPException, status
 from sqlalchemy import select
 
 from app.auth import CurrentUser, Session
@@ -26,3 +26,12 @@ async def current_ride(user: CurrentUser, session: Session) -> RideOut | None:
         select(Ride).where(Ride.user_id == user.id, Ride.status.in_(OPEN_RIDE_STATUSES))
     )
     return RideOut.model_validate(ride) if ride else None
+
+
+@router.get("/{ride_id}")
+async def get_ride(ride_id: int, user: CurrentUser, session: Session) -> RideOut:
+    """One of the rider's own rides, open or ended (the app reads why a ride ended)."""
+    ride = await session.get(Ride, ride_id)
+    if ride is None or ride.user_id != user.id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "ride_not_found")
+    return RideOut.model_validate(ride)

@@ -37,6 +37,8 @@ class RideOut(BaseModel):
     started_at: datetime | None
     ended_at: datetime | None
     fare_cents: int | None
+    end_reason: str | None = None  # "rider" or "system_theft"
+    flagged_for_review: bool = False
 
 
 class GeofenceOut(BaseModel):

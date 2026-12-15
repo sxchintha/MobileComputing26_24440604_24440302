@@ -14,7 +14,16 @@ export class ApiError extends Error {
 export class NetworkError extends Error {}
 
 export type Me = { email: string; wallet_cents: number; active_package: string | null };
-export type Ride = { id: number; bike_id: number; status: string; started_at: string | null };
+export type Ride = {
+  id: number;
+  bike_id: number;
+  status: string;
+  started_at: string | null;
+  ended_at?: string | null;
+  fare_cents?: number | null;
+  end_reason?: string | null;
+  flagged_for_review?: boolean;
+};
 
 const MESSAGES: Record<string, string> = {
   invalid_credentials: 'Wrong email or password.',
@@ -71,6 +80,12 @@ export const login = async (email: string, password: string) =>
 export const getMe = (token: string) => request<Me>('/me', { token });
 
 export const getCurrentRide = (token: string) => request<Ride | null>('/rides/current', { token });
+
+export type Geofence = { version: number; name: string; polygon: [number, number][]; margin_m: number };
+
+export const getGeofence = () => request<Geofence>('/geofences/active', {});
+
+export const getRide = (token: string, rideId: number) => request<Ride>(`/rides/${rideId}`, { token });
 
 export const unlock = (token: string, bikeQr: string) =>
   request<Ride>('/rides/unlock', { method: 'POST', token, body: { bike_qr: bikeQr } });
