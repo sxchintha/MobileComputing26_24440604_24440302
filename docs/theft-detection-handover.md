@@ -19,7 +19,7 @@ What the theft detection work (RQ2, branch `ovini`, commits `421f444`–`910aa4f
 - **Service area:** `GET /geofences/active` (public) returns the polygon, version and 15 m margin. The seeded spots are inside it.
 - **Operator page** at `/ops`. It is not part of the rider app.
 
-## 3. Shared files changed (additions only)
+## 3. Shared files changed
 
 | File | Change | What to check |
 | --- | --- | --- |
@@ -32,11 +32,39 @@ What the theft detection work (RQ2, branch `ovini`, commits `421f444`–`910aa4f
 | `app/seed.py` | service area, operator, `seed_theft_detection()` (idempotent) | |
 | `app/auth.py` | `create_token(user_id, role)`, `require_operator` | |
 | `bike_simulator/bike.py` | Saved state gains `frozen`, alert queue, `open_alert_id`, `ride_id`. Handles `SIREN_ON/OFF`, `RELEASE`, `LOCK_WHEN_STOPPED`, `ALERT_ACK`. A frozen bike refuses UNLOCK. Callbacks for the theft unit | Lock commands behave as before |
-| `bike_simulator/connection.py`, `polling.py` | Theft messages (alerts, tracking, telemetry, heartbeats) are sent only when theft detection is on | |
+| `bike_simulator/connection.py`, `polling.py` | Theft messages (alerts, tracking, telemetry, heartbeats) are sent only when theft detection is on. A theft message the broker has not confirmed within 10 s closes the connection so the bike reconnects and resends (`send_confirmed`) | Only the theft sender uses it; your command and reply path is unchanged |
 | `docker/mosquitto/acl` | bikes write `bikes/%u/alert` and `/telemetry`; the backend reads them | |
 | `docker-compose.yml`, `backend/Dockerfile`, `Makefile` | bike env `BIKE_THEFT`, `BIKE_SCENARIO`, `BIKE_SCENARIO_SPEED`, `BIKE_SCENARIO_SKIP`, `BIKE_DETECTION_RULE`, `BIKE_DETECTION_MODE`; image includes `theft_detection`; targets `exp2-data`, `exp2-offline`, `exp2-smoke`, `exp2`, `theft-reset`; `make sim`/`bike` accept `scenario= rule= detect= speed=` | |
 | `tests/conftest.py` | `TEST_POSTGRES_PORT` (default 5432) | |
 | `tests/test_bike.py` | `test_commands_not_built_yet_are_rejected` now uses `LOCK_WHEN_STOPPED` on a parked bike, since SIREN_ON is built | |
+| `app/routers/rides.py`, `app/schemas.py` | New `GET /rides/{id}` (own rides only); `RideOut` gains `end_reason` and `flagged_for_review` (both have defaults) | Existing ride responses only gain two fields |
+| `docker-compose.yml` | bike env gains `BIKE_HOME_LAT`, `BIKE_HOME_LON` (defaults are B001's usual spot) | Only Experiment 2 sets them |
+
+### Changes to your existing lines
+
+Most of the work above is new code added next to yours. These are the places where lines you wrote were rewritten, and why. Each one was needed for theft detection to work; none changes how unlock, lock or parking behaves, and all of your tests pass.
+
+| File | Your line(s) | Now | Why |
+| --- | --- | --- | --- |
+| `app/commands.py` | `add_command(session, bike, ride_id, type, now) -> None` | `add_command(..., alert_id=None) -> Command`; `ride_id` may be `None` | Operator and theft commands belong to an alert, not a ride, and the caller needs the command's id. Your calls work unchanged |
+| `app/commands.py` | Envelope body always `{"ride_id"}` | `{"ride_id"}` for UNLOCK/LOCK (same as before), `{"alert_id", "ride_id"}` for theft commands | Theft commands must name the alert they act on |
+| `app/mqtt.py`, `app/routers/bikes.py` | Pending commands filtered to `(UNLOCK, LOCK)` | Filtered to `COMMAND_TYPES` (UNLOCK, LOCK, SIREN_ON, SIREN_OFF, RELEASE, LOCK_WHEN_STOPPED) | Theft commands use the same outbox and delivery path; UNLOCK/LOCK delivery is unchanged |
+| `app/mqtt.py` | `Inbox.handle(topic, payload)` | `Inbox.handle(topic, payload, reply=None)` | The backend replies to an alert with a signed ALERT_ACK on the same connection |
+| `app/models.py` | `bikes.status` one of `available`, `in_ride`, `maintenance` | Adds `frozen` | A stolen bike must be refused by your unlock check (`status != 'available'`) |
+| `app/models.py` | `users` table constraints | Adds `role` (`rider` or `operator`, default `rider`) | Operator-only alert actions |
+| `app/auth.py`, `app/routers/auth.py` | `create_token(user_id)` | `create_token(user_id, role)` | The token carries the role for `require_operator`; riders get `rider` |
+| `app/routers/auth.py` | `MeOut(...)` on one line | Same fields over several lines, plus `role` | `/me` reports the role |
+| `bike_simulator/bike.py` | `THEFT_COMMANDS`, `raise_alert`, `_message`, the down-command check | Extended for SIREN_ON/OFF, RELEASE, LOCK_WHEN_STOPPED, ALERT_ACK and the frozen state | A frozen bike refuses UNLOCK; lock commands behave as before |
+| `bike_simulator/connection.py`, `polling.py` | Main loops (heartbeat, receive, reply) | Same loops, plus sending queued alerts, tracking and telemetry when theft detection is on | With theft detection off (the default), nothing extra is sent |
+| `bike_simulator/__main__.py` | Bike start-up | Reads the theft settings and starts the theft unit when enabled | Off by default, so Experiment 1 is unaffected |
+| `app/seed.py` | Two "seeded / already seeded" messages | Mention the service area and operator | Seed also adds them |
+| `Makefile` | `.PHONY`, `sim`, `bike` | New targets added to `.PHONY`; `sim`/`bike` pass optional `scenario= rule= detect= speed=` | Run theft scenarios on the simulated bike. Without the options they behave as before |
+| `tests/conftest.py` | Test database URL with port `5432` | Port from `TEST_POSTGRES_PORT`, default `5432` | Lets the tests run where another PostgreSQL uses 5432; unchanged for you |
+| `tests/test_bike.py` | `SIREN_ON` is rejected as "not built yet" | `LOCK_WHEN_STOPPED` on a parked bike is rejected | SIREN_ON is now built, so the old assertion was wrong. **Please check this one**: it changes what your test asserts |
+| Rider app: `QrInput.tsx`, `app/index.tsx`, `login.tsx`, `ride.tsx`, `unlock.tsx`, `ending.tsx`, `_layout.tsx`, `scan.tsx`, `park.tsx`, `api.ts` | Screen layout and styles | Restyled to the wireframes (approved); `ride.tsx` also checks whether the backend ended the ride; `index.tsx` shows the service-area map; `api.ts` gains `getRide` and `getGeofence` | The unlock timing that Experiment 1 measures (`unlock.tsx`) is unchanged |
+| `docs/project-scope.md`, `CLAUDE.md`, `README.md` | Scope flow D, RQ2 line, docs line | Dated revision entry and theft flow D step 5; RQ2 mentions the geofence; links to wireframes and logo options | Scope rule: changes get a dated entry |
+
+Not touched: your Experiment 1 scripts, data and results, `unlock.py`, `park.py`, `protocol/envelope.py`, the broker setup and your other tests.
 
 ## 4. For you to pick up
 

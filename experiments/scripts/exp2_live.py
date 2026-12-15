@@ -22,6 +22,7 @@ import argparse
 import asyncio
 import csv
 import json
+import math
 import os
 import re
 import shutil
@@ -36,6 +37,7 @@ from sqlalchemy import select, update
 from app.config import settings
 from app.db import SessionLocal, engine
 from app.models import Alert, Bike
+from app.seed import service_area
 from app.theft_reset import reset
 from protocol.envelope import derive_bike_key
 
@@ -49,7 +51,7 @@ MODES = ["edge", "cloud"]
 LEAD_SECONDS = 15  # real-time replay starts this long before the theft
 WAIT_AFTER_THEFT_SECONDS = 60  # give up on a detection this long after the theft started (outside an outage)
 OUTAGE_SECONDS = 60  # the outage lasts this long from the start of real-time replay
-DELIVERY_WAIT_SECONDS = 60  # after the network returns, wait this long for the alert
+DELIVERY_WAIT_SECONDS = 180  # after the network returns, wait this long for the alert (TCP retry back-off can exceed 60 s)
 FIELDS = ["at", "scenario", "kind", "mode", "profile", "detected", "time_to_siren_s", "siren_during_outage",
           "alert_stored", "alert_delay_s", "decided_on", "bytes", "idle_s"]
 DOCKER = shutil.which("docker") or "/Applications/Docker.app/Contents/Resources/bin/docker"
@@ -89,8 +91,26 @@ async def reset_bike(env: dict[str, str]) -> None:
                    capture_output=True)
 
 
-def start_bike(env: dict[str, str], scenario: str, mode: str, skip: float) -> dict[str, str]:
-    run_env = {**env, "BIKE_THEFT": "true", "BIKE_SCENARIO": scenario, "BIKE_DETECTION_MODE": mode,
+def boundary_home(inside_m: float) -> tuple[float, float]:
+    """Where to park the bike for a scenario composed `inside_m` metres inside the east edge of its test area.
+
+    Boundary scenarios (towed away, parked near the edge) only mean something at their designed distance from
+    the boundary, so the bike is placed that far inside the service area's east edge, at its middle latitude.
+    Other scenarios use the bike's usual parking spot."""
+    area = service_area()
+    lat = (min(p[0] for p in area) + max(p[0] for p in area)) / 2
+    crossings = []
+    for (lat1, lon1), (lat2, lon2) in zip(area, area[1:] + area[:1], strict=True):
+        if (lat1 <= lat < lat2) or (lat2 <= lat < lat1):
+            crossings.append(lon1 + (lat - lat1) / (lat2 - lat1) * (lon2 - lon1))
+    east = max(crossings)
+    return lat, east - inside_m / (111_320.0 * math.cos(math.radians(lat)))
+
+
+def start_bike(env: dict[str, str], scenario: str, mode: str, skip: float,
+               home: tuple[float, float] | None = None) -> dict[str, str]:
+    placed = {"BIKE_HOME_LAT": str(home[0]), "BIKE_HOME_LON": str(home[1])} if home else {}
+    run_env = {**env, **placed, "BIKE_THEFT": "true", "BIKE_SCENARIO": scenario, "BIKE_DETECTION_MODE": mode,
                "BIKE_DETECTION_RULE": "fusion", "BIKE_SCENARIO_SKIP": str(skip), "BIKE_SCENARIO_SPEED": "1",
                "BIKE_MODE": "mqtt"}
     compose(run_env, "up", "-d", "--no-deps", "--force-recreate", "--wait", "bike")
@@ -127,7 +147,8 @@ async def theft_run(env: dict[str, str], row: dict, mode: str, profile: str) -> 
     theft_start = float(row["theft_start"])
     skip = max(0.0, theft_start - LEAD_SECONDS)
     started = datetime.now(UTC)
-    run_env = start_bike(env, row["id"], mode, skip)
+    home = boundary_home(float(row["inside_m"])) if row.get("inside_m") else None
+    run_env = start_bike(env, row["id"], mode, skip, home)
     if wait_for(run_env, "replaying", 60) is None:
         raise RuntimeError("bike did not start its scenario")
     netem(profile)
