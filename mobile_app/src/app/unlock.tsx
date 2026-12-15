@@ -1,16 +1,21 @@
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Button, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
 
 import { ApiError, describeError, getCurrentRide, NetworkError, unlock } from '../api';
 import { useSession } from '../session';
+import { colors, radius, type } from '../theme';
+import { Badge, Button } from '../ui';
 
 // The command lives 30 s and the backend waits 5 s more for the bike's reply.
 const WAIT_LIMIT_MS = 40_000;
 // Short, because the poll interval is added to the measured time from scan to unlocked.
 const POLL_MS = 200;
 
-type Phase = { state: 'working' } | { state: 'unlocked'; ms: number } | { state: 'failed'; message: string };
+type Phase =
+  | { state: 'working' }
+  | { state: 'unlocked'; ms: number }
+  | { state: 'failed'; message: string; code?: string };
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -21,6 +26,8 @@ const UnlockScreen = () => {
   const { qr } = useLocalSearchParams<{ qr?: string }>();
   const [phase, setPhase] = useState<Phase>({ state: 'working' });
   const [attempt, setAttempt] = useState(0);
+  const [sent, setSent] = useState(false);
+  const [now, setNow] = useState(() => Date.now());
   const startedAt = useRef(0);
 
   const run = useCallback(
@@ -39,11 +46,12 @@ const UnlockScreen = () => {
           const alreadyOpen = e instanceof ApiError && e.code === 'ride_already_open';
           // On a network error the request may still have reached the backend, so the ride check below decides.
           if (!alreadyOpen && !(e instanceof NetworkError)) {
-            finish({ state: 'failed', message: describeError(e) });
+            finish({ state: 'failed', message: describeError(e), code: e instanceof ApiError ? e.code : undefined });
             return;
           }
         }
       }
+      if (!isCancelled()) setSent(true);
 
       while (!isCancelled() && Date.now() - startedAt.current < WAIT_LIMIT_MS) {
         try {
@@ -70,6 +78,7 @@ const UnlockScreen = () => {
 
   const retry = () => {
     setPhase({ state: 'working' });
+    setSent(false);
     setAttempt((n) => n + 1);
   };
 
@@ -81,37 +90,103 @@ const UnlockScreen = () => {
     };
   }, [run, attempt]);
 
+  useEffect(() => {
+    if (phase.state !== 'working') return;
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [phase.state]);
+
+  const waitedS = startedAt.current ? Math.max(0, Math.round((now - startedAt.current) / 1000)) : 0;
+
+  if (phase.state === 'failed' && phase.code === 'bike_unavailable') {
+    return (
+      <View style={styles.container}>
+        <View style={styles.body}>
+          <Badge symbol="⊘" tone="neutral" />
+          <Text style={type.display}>This bike is unavailable</Text>
+          <Text style={type.body}>It can&apos;t be rented right now. Please choose another bike. You haven&apos;t been charged.</Text>
+        </View>
+        <View style={styles.actions}>
+          <Button title="Scan another bike" onPress={() => router.replace('/scan')} />
+          <Button title="Back to home" variant="secondary" onPress={() => router.replace('/')} />
+        </View>
+      </View>
+    );
+  }
+
   return (
     <View style={styles.container}>
       {phase.state === 'working' && (
-        <>
-          <ActivityIndicator size="large" />
-          <Text style={styles.title}>Unlocking…</Text>
-        </>
+        <View style={styles.body}>
+          <ActivityIndicator size="large" color={colors.primary} style={styles.spinner} />
+          <Text style={type.display}>Unlocking…</Text>
+          <Text style={type.body}>Stay near the bike. On weak signal this can take up to 30 seconds.</Text>
+          <View style={styles.steps}>
+            <Step label="Request sent" status={sent ? 'done' : 'active'} />
+            <Step label="Waiting for the bike to reply" status={sent ? 'active' : 'todo'} detail={sent ? `${waitedS} s` : undefined} />
+            <Step label="Lock open, ride starts" status="todo" />
+          </View>
+        </View>
       )}
       {phase.state === 'unlocked' && (
         <>
-          <Text style={styles.title}>Unlocked</Text>
-          <Text>{(phase.ms / 1000).toFixed(2)} s from scan</Text>
+          <View style={styles.body}>
+            <Badge symbol="✓" tone="success" />
+            <Text style={type.display}>Unlocked</Text>
+            <Text style={type.body}>Your ride has started. {(phase.ms / 1000).toFixed(2)} s from scan.</Text>
+          </View>
+          <View style={styles.actions}>
+            <Button title="Go to ride" onPress={() => router.replace('/ride')} />
+          </View>
         </>
       )}
       {phase.state === 'failed' && (
         <>
-          <Text style={styles.title}>Not unlocked</Text>
-          <Text style={styles.message}>{phase.message}</Text>
-          <Button title="Try again" onPress={retry} />
+          <View style={styles.body}>
+            <Badge symbol="!" tone="warning" />
+            <Text style={type.display}>Not unlocked</Text>
+            <Text style={type.body}>{phase.message}</Text>
+            <View style={styles.tip}>
+              <Text style={type.label}>Try this</Text>
+              <Text style={type.small}>Move closer to the bike and try again, or pick another bike nearby.</Text>
+            </View>
+          </View>
+          <View style={styles.actions}>
+            <Button title="Try again" onPress={retry} />
+            <Button title="Choose another bike" variant="secondary" onPress={() => router.replace('/')} />
+          </View>
         </>
       )}
-      {phase.state === 'unlocked' && <Button title="Go to ride" onPress={() => router.replace('/ride')} />}
-      {phase.state === 'failed' && <Button title="Back" color="#666" onPress={() => router.replace('/')} />}
     </View>
   );
 };
 
+const Step = ({ label, status, detail }: { label: string; status: 'done' | 'active' | 'todo'; detail?: string }) => (
+  <View style={styles.step}>
+    <View style={[styles.dot, status === 'done' && styles.dotDone, status === 'active' && styles.dotActive]}>
+      {status === 'done' && <Text style={styles.dotTick}>✓</Text>}
+    </View>
+    <Text style={[styles.stepLabel, status === 'active' && styles.stepActive, status === 'todo' && styles.stepTodo]}>{label}</Text>
+    {detail && <Text style={styles.stepDetail}>{detail}</Text>}
+  </View>
+);
+
 export default UnlockScreen;
 
 const styles = StyleSheet.create({
-  container: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 12, padding: 24 },
-  title: { fontSize: 22, fontWeight: '600' },
-  message: { textAlign: 'center' },
+  container: { flex: 1, padding: 24, paddingBottom: 28, backgroundColor: colors.background },
+  body: { flex: 1, justifyContent: 'center', gap: 14 },
+  spinner: { alignSelf: 'flex-start', transform: [{ scale: 1.4 }], marginBottom: 8 },
+  steps: { marginTop: 10, borderWidth: 1, borderColor: colors.divider, borderRadius: radius.card, padding: 16, gap: 14 },
+  step: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  dot: { width: 24, height: 24, borderRadius: 12, borderWidth: 2, borderColor: colors.border, alignItems: 'center', justifyContent: 'center' },
+  dotDone: { backgroundColor: colors.primary, borderColor: colors.primary },
+  dotActive: { borderColor: colors.primary, borderWidth: 3 },
+  dotTick: { color: '#FFFFFF', fontSize: 13, fontWeight: '700' },
+  stepLabel: { fontSize: 15, color: colors.ink, flex: 1 },
+  stepActive: { fontWeight: '600' },
+  stepTodo: { color: colors.muted },
+  stepDetail: { fontSize: 13, color: colors.muted, fontVariant: ['tabular-nums'] },
+  tip: { backgroundColor: colors.surface, borderRadius: radius.control, padding: 14, gap: 4, marginTop: 4 },
+  actions: { gap: 10 },
 });
