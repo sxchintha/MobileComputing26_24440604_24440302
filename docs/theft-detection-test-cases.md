@@ -209,10 +209,10 @@ Open `localhost:8000/ops` and sign in as `operator@example.com` / `operator-pass
 
 | ID | Scenario | Steps | Expected | Automated test | Result |
 | --- | --- | --- | --- | --- | --- |
-| TD-100 | Live alert on the map | Page open; `make sim scenario=theft speed=4` | B001 turns red; the alert card appears within 3 s; selecting it draws the trail and timeline | `test_state_has_area_bikes_and_open_alerts`, `test_alert_detail_has_trail_and_audit` | To check in a browser |
-| TD-101 | Actions from the page | Silence, then Resolve on the card | Card turns amber, then disappears; B001 back to green; timeline lists both with the operator | (Stage 5 tests) | To check in a browser |
-| TD-102 | Only operators | Open `/ops/state` with no token / a rider token; sign in on the page as rider1 | 401 / 403; "This account is not an operator" | `test_state_needs_an_operator`, `test_page_is_served_without_data` | Pass 2026-12-15 (API) |
-| TD-103 | Backend down | Page open; `docker compose stop backend`; then `start` | Banner "Backend unreachable … showing data from …"; clears when the backend is back | – | To check in a browser |
+| TD-100 | Live alert on the map | Page open; `make sim scenario=theft speed=4` | B001 turns red; the alert card appears within 3 s; selecting it draws the trail and timeline | `test_state_has_area_bikes_and_open_alerts`, `test_alert_detail_has_trail_and_audit` | Pass 2026-12-15 (headless Chromium: card for alert #214 appeared, siren on, 2 timeline entries) |
+| TD-101 | Actions from the page | Silence, then Resolve on the card | Card turns amber, then disappears; B001 back to green; timeline lists both with the operator | (Stage 5 tests) | Pass 2026-12-15 (headless Chromium: Silence showed "silenced", Resolve removed the card) |
+| TD-102 | Only operators | Open `/ops/state` with no token / a rider token; sign in on the page as rider1 | 401 / 403; "This account is not an operator" | `test_state_needs_an_operator`, `test_page_is_served_without_data`, `test_page_reads_the_role_from_an_endpoint_that_exists` | Pass 2026-12-15 (API). The browser check found the page asked `/auth/me` (404), so every account, the operator included, was refused; fixed to `/me` |
+| TD-103 | Backend down | Page open; `docker compose stop backend`; then `start` | Banner "Backend unreachable … showing data from …"; clears when the backend is back | – | Pass 2026-12-15 (headless Chromium: banner after 1.5 s, cleared 3.1 s after restart) |
 | TD-104 | Database down during a theft | `make sim scenario=theft speed=4`; `docker compose stop postgres`; 40 s; `docker compose start postgres` | Siren during the outage; alert stored after it, once | – | Pass 2026-12-15 (stored 21 s after the decision) |
 | TD-105 | Broker down during a theft | As TD-104 with `mosquitto` | Siren during the outage; alert delivered after the broker is back | – | Pass 2026-12-15 (21 s) |
 
