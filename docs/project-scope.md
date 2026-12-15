@@ -10,6 +10,7 @@
   - **Freeze:** the bike refuses any normal unlock until an operator resolves the alert or sends a signed `RELEASE`.
   - **Lock at next stop:** if a rider leaves the service area and stays out, the lock closes only once the bike has stood still for 10 s. The system then ends the ride and flags it for review. The lock never closes while the bike is moving.
   - *Why:* a siren alone does nothing against a rider who keeps the bike, and locking a moving wheel is unsafe. Design: "Response to theft" in [theft-detection-plan.md](theft-detection-plan.md).
+- **2026-12-16: Architecture diagram as built added.** A second diagram, "Architecture as built", follows the original in "Architecture and tech stack". It shows the router container that shapes each bike's network, the operator page refreshing over REST every 3 s instead of a WebSocket, the bike (not only the lock) as the device with its siren, and edge vs cloud detection. The original diagram is unchanged. *Why:* the planned diagram no longer matched the code in these points, and the report and slides need an accurate one.
 
 ## Overview
 
@@ -132,6 +133,38 @@ The backend is the hub. A lock talks to it either through the MQTT broker (mode 
 | Lock simulation | Python scripts in Docker containers (ESP32 optional) | Repeatable GPS and theft scenarios; per-container network shaping |
 | Dashboard | Web page + Leaflet | Simple live map with no extra license |
 | Analysis | tc/netem, Wireshark, pandas, matplotlib | Controlled networks, byte counts, plots |
+
+### Architecture as built (added 2026-12-16)
+
+The diagram above is the plan. This one shows the system as it was built; the plan is kept unchanged for comparison.
+
+```mermaid
+flowchart TB
+    App["<b>Rider app</b><br/>React Native (Expo)<br/>sign in, scan, ride, park,<br/>service-area map"]
+    Ops["<b>Operator page</b> at /ops<br/>Leaflet map, theft alerts,<br/>Silence, Resolve, Release"]
+    API["<b>Backend</b><br/>FastAPI<br/>rides, unlock, park check,<br/>alert intake, cloud detector,<br/>signed command outbox"]
+    DB[("<b>PostgreSQL</b><br/>users, bikes, spots, rides,<br/>wallet, commands, alerts,<br/>tracking, service area")]
+    Broker["<b>Mosquitto broker</b><br/>MQTT, a login per bike,<br/>topic access rules, TLS on 8883"]
+    Router["<b>Router container</b><br/>tc/netem: good 4G, weak 3G,<br/>lossy rural, outage"]
+    Bike["<b>Simulated bike</b><br/>one Python process per bike<br/>replays GPS and accelerometer,<br/>edge detector, lock, siren"]
+
+    App -->|"REST + JWT"| API
+    Ops -->|"REST + JWT, every 3 s"| API
+    API -->|"SQL, row locks"| DB
+    API <-->|"MQTT"| Broker
+    Broker <-->|"Mode 1: MQTT push"| Router
+    API <-.->|"Mode 2: HTTP polling<br/>or long-polling"| Router
+    Router <--> Bike
+```
+
+All of a bike's traffic passes through the router container, where tc/netem applies the network profile. Over MQTT, the backend sends signed commands on `bikes/{id}/cmd`. The bike sends replies on `ack`, theft alerts on `alert` (QoS 1), sensor readings and tracking positions on `telemetry` (QoS 0), and its state on `status`. A polling bike uses the same messages over HTTP, directly with the backend.
+
+What differs from the planned diagram:
+
+- **The operator page asks the backend for updates every 3 s** instead of using a WebSocket. With only a few bikes this is simpler and fast enough.
+- **The device is the bike, not only the lock.** The bike carries the lock, the GPS and accelerometer, and the siren. The command that sounds it is `SIREN_ON` (the plan called it the alarm).
+- **Network shaping happens in one router container** that all bikes route through, one of the two options in the "Network conditions" row above.
+- **Theft detection runs on the bike (edge) or on the backend (cloud).** In cloud mode the bike sends its sensor readings as telemetry, and the backend's detector decides.
 
 ## Experiments
 

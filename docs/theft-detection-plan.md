@@ -198,14 +198,16 @@ In the simulator the siren writes `SIREN …` lines to the bike's log, with time
 
 ```mermaid
 flowchart LR
-    subgraph Bike["Bike (bike simulator in Docker, network shaped by netem)"]
+    subgraph Bike["Bike (bike simulator in Docker)"]
       R[Sensor replay<br/>GPS + accelerometer scenarios] --> D1[Detector<br/>edge mode]
       D1 --> S[Siren]
       D1 --> L[Lock]
       D1 --> Q[(Saved state<br/>and alert queue)]
     end
-    Q -->|"MQTT QoS 1, or HTTP for polling bikes"| B[Mosquitto broker]
-    B --> API[FastAPI backend<br/>alert intake, detector in cloud mode,<br/>operator actions]
+    Bike <--> N[Router container<br/>tc/netem network profiles]
+    N <-->|"MQTT: alert QoS 1, telemetry QoS 0,<br/>status, acks; commands back"| B[Mosquitto broker]
+    N <-.->|"HTTP polling bikes:<br/>/alerts, /telemetry, /commands"| API
+    B <--> API[FastAPI backend<br/>alert intake, detector in cloud mode,<br/>operator actions]
     API -->|"signed SIREN_ON/OFF, RELEASE,<br/>LOCK_WHEN_STOPPED, ALERT_ACK"| B
     API --> PG[(PostgreSQL)]
     API -->|REST, refreshed every 3 s| Ops[Operator page<br/>Leaflet map]
@@ -214,7 +216,8 @@ flowchart LR
 
 **What each part does:**
 
-- **Bike simulator.** Replays recorded sensor data, runs the detector in edge mode, drives the siren and lock, saves its state to disk and talks to the backend over MQTT or HTTP polling.
+- **Bike simulator.** Replays recorded sensor data, runs the detector in edge mode, drives the siren and lock, and saves its state to disk. In cloud mode it sends its sensor readings as telemetry instead, and the backend decides. It talks to the backend over MQTT (through the broker) or by HTTP polling (directly to the backend).
+- **Router container.** Every bike's traffic passes through it, and tc/netem there applies the network profile (good 4G, weak 3G, lossy rural, outage).
 - **Mosquitto broker.** Carries messages between bikes and the backend over MQTT.
 - **FastAPI backend.** Stores alerts, runs the detector in cloud mode, sends signed commands to bikes and serves the operator page and the API.
 - **PostgreSQL.** Stores bikes, rides, alerts, tracking positions, the service area and the audit log.
