@@ -51,6 +51,8 @@ ALERT_TYPES = {MessageType.ALERT, MessageType.ALERT_UPDATE}
 TELEMETRY_TYPES = {MessageType.MOTION_TELEMETRY, MessageType.RIDE_TELEMETRY}
 RESEND_SECONDS = 5  # unacknowledged alerts are sent again this often
 HEARTBEAT_SECONDS = 30
+# A theft message whose broker confirmation (PUBACK) has not arrived by then is treated as a stuck connection.
+CONFIRM_SECONDS = 10
 
 
 async def publish(client: aiomqtt.Client, message: Envelope) -> None:
@@ -93,21 +95,35 @@ async def send_theft_messages(bike: Bike, client: aiomqtt.Client) -> None:
         now = loop.time()
         if now >= next_resend:
             for alert in bike.pending_alert_messages():
-                await publish(client, alert)
-                bike.count_sent(alert, len(encode(alert)))
+                await send_confirmed(bike, client, alert)
             next_resend = now + RESEND_SECONDS
         for update in bike.take_updates():
-            await publish(client, update)
-            bike.count_sent(update, len(encode(update)))
+            await send_confirmed(bike, client, update)
         if now >= next_heartbeat:
-            heartbeat = bike.heartbeat_message()
-            await publish(client, heartbeat)
-            bike.count_sent(heartbeat, len(encode(heartbeat)))
+            await send_confirmed(bike, client, bike.heartbeat_message())
             next_heartbeat = now + HEARTBEAT_SECONDS
         with suppress(TimeoutError):
             await asyncio.wait_for(changed.wait(), 1)
         if changed.is_set():
             next_resend = loop.time()  # a new alert goes out at once
+
+
+async def send_confirmed(bike: Bike, client: aiomqtt.Client, message: Envelope) -> None:
+    """Publish a theft message, waiting at most CONFIRM_SECONDS for the broker to confirm it.
+
+    After an outage the confirmation of a QoS 1 message can be lost while the connection still looks open,
+    and the publish would then wait forever, stopping every later alert, heartbeat and resend. Instead the
+    connection is closed, the bike reconnects, and the alert (kept on disk until ALERT_ACK) is sent again."""
+    try:
+        await asyncio.wait_for(publish(client, message), CONFIRM_SECONDS)
+    except TimeoutError:
+        logger.warning("%s not confirmed within %d s; reconnecting", message.type, CONFIRM_SECONDS)
+        sock = client._client.socket()  # aiomqtt's paho client: closing the socket makes the receive loop fail
+        if sock is not None:
+            with suppress(OSError):
+                sock.shutdown(socket.SHUT_RDWR)
+        raise
+    bike.count_sent(message, len(encode(message)))
 
 
 async def run(bike: Bike, broker: Broker) -> None:

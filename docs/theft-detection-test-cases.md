@@ -220,8 +220,14 @@ Open `localhost:8000/ops` and sign in as `operator@example.com` / `operator-pass
 
 | ID | Scenario | Steps | Expected | Automated test | Result |
 | --- | --- | --- | --- | --- | --- |
-| TD-110 | Rider sees why the ride ended | `make theft-reset`; `make sim scenario=ride_out speed=4`; unlock BIKE-B001 in the app and stay on the ride screen | Within 5 s of the bike locking, the app opens "Your ride was ended" with the ride number, end time, fare and "Under review" | `test_backend_ends_the_ride_for_the_system` (API) | Pass 2026-12-15 (API); app check after the backend is rebuilt |
+| TD-110 | Rider sees why the ride ended | `make theft-reset`; `make sim scenario=ride_out speed=4`; unlock BIKE-B001 in the app and stay on the ride screen | Within 5 s of the bike locking, the app opens "Your ride was ended" with the ride number, end time, fare and "Under review" | `test_backend_ends_the_ride_for_the_system` (API) | Pass 2026-12-15 (API and emulator: ride #5 ended by the system, fare Rs 60.00, "Under review" shown) |
 | TD-111 | Riders only see their own rides | `GET /rides/{id}` with another rider's token, and with an unknown id | 404 `ride_not_found` | `test_rider_cannot_read_another_riders_ride` | Pass 2026-12-15 |
 | TD-112 | Service area on the home screen | Sign in as rider1 | Home shows "Service area · Colombo central" and the dashed polygon on the map | – | Pass 2026-12-15 (emulator) |
 | TD-113 | Map fails to load | Home with `/geofences/active` unreachable | The map block is hidden; wallet, package and Scan to unlock still work | – | |
+
+## Delivery after an outage
+
+| ID | Scenario | Steps | Expected | Automated test | Result |
+| --- | --- | --- | --- | --- | --- |
+| TD-120 | Alert decided late in an outage | `exp2_live.py --kinds tow_out --runs 1 --profiles outage` | The siren sounds during the outage; the alert is stored after the network returns. If the broker's confirmation is lost, the bike logs "not confirmed within 10 s; reconnecting", reconnects and resends | – | Fail before the fix (tow_out_001 and 004: alert never stored, cloud never decided); pass 2026-12-15 after it (edge stored 32 s after the decision, cloud siren at 47 s) |
 
