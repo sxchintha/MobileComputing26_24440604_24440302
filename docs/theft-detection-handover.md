@@ -75,7 +75,7 @@ Not touched: your Experiment 1 scripts, data and results, `unlock.py`, `park.py`
 | P3 | **Unlock eligibility (decision D5)** | We proposed refusing bikes with `siren_health` faulty/tampered or a low battery. Not built: one extra condition in `request_unlock` if you agree |
 | P4 | **Park validation tests with the 15 m radius** | Count false rejections, as the scope asks |
 | P5 | **Video** | Use the walkthrough in [theft-detection-use-cases.md](theft-detection-use-cases.md) for the theft part (about 8 min) |
-| P6 | **Report** | RQ2 results and limitations are in the use cases doc; the full live run (`make exp2`, about 2.5 h) still has to be run before the numbers are final |
+| P6 | **Report** | RQ2 results and limitations are in the use cases doc; the full live run finished on 2026-12-15 and its numbers are final (`experiments/results/exp2/live_summary.csv`) |
 
 ## 5. Contract summary
 
