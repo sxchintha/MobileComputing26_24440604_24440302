@@ -206,6 +206,17 @@ Implementation of the theft detection feature: RQ2 and the service-area geofence
 
 Parked cost: edge 752 B/min (heartbeats), cloud 17,800 B/min (heartbeats + motion telemetry).
 
+**Full run** (`make exp2`, 2026-12-15, after the fixes in TD-120): 80 theft runs, all detected, all alerts stored.
+
+| Kind | Mode | Good 4G / weak 3G / lossy | Outage | Siren during outage | Alert delay (outage) |
+| --- | --- | --- | --- | --- | --- |
+| carried | edge | 10 s | 10 s | 5/5 | 39.7 s |
+| carried | cloud | 10 s | 47 s | 0/5 | – |
+| towed | edge | 12 s | 12 s | 5/5 | 36.6 s |
+| towed | cloud | 12 s | 47 s | 0/5 | – |
+
+Median time to siren; towed runs range 8–21 s. Parked cost: edge 752 B/min, cloud 18,694 B/min.
+
 ## Stage 8: Leaving the service area during a ride
 
 **Build:**

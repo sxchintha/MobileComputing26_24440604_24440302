@@ -40,11 +40,11 @@ Finish with `make theft-reset` and `make sim`.
 | GPS-only vs fusion | `experiments/results/exp2/tradeoff.png`, `detection.csv` | 40 thefts, 160 benign scenarios (28 parked hours). GPS-only (25 m, 3 fixes): 100 % detected, **16.9 % of benign scenarios false-alarm**, median 24.5 s. Fusion: 100 % detected, **0 false alarms**, median **10 s** |
 | Detection delay | `experiments/results/exp2/delay.png` | Fusion p95 14 s vs GPS-only p95 32 s |
 | Geofence margin | `experiments/results/exp2/geofence_margin.png`, `geofence.csv` | 0 m margin: 10 % false alarms at the boundary; **15 m: 0 %**; towed bikes 20/20 detected; ride exits 20/20 warned and locked, **0 locked while moving** |
-| Edge vs cloud, live | `experiments/results/exp2/live_summary.csv`, `live_time_to_siren.png` | Good 4G: both 10 s. **Outage: edge 10 s (siren during outage); cloud 78 s (only after the network returned)** |
-| Parked cost | `experiments/results/exp2/live_idle_bytes.csv` | **Edge 752 B/min** (heartbeats) vs **cloud 17,800 B/min** (heartbeats + motion stream) |
+| Edge vs cloud, live | `experiments/results/exp2/live_summary.csv`, `live_time_to_siren.png` | 80 runs (carried and towed × edge/cloud × 4 profiles, 5 each): **all detected, all alerts stored**. Median time to siren 10–12 s on good 4G, weak 3G and lossy for both modes. **Outage: edge 10–12 s with the siren during the outage (10/10); cloud 47 s, only after the network returned (0/10 during the outage)**. Edge alert reached the database a median 37–40 s after the decision |
+| Parked cost | `experiments/results/exp2/live_idle_bytes.csv` | **Edge 752 B/min** (heartbeats) vs **cloud 18,694 B/min** (heartbeats + motion stream), about 25× more |
 | Fallbacks | implementation doc, "Fallback checklist" | DB down and broker down during a theft: siren still sounds; alert stored 21 s later, once |
 
-The live numbers above are from `make exp2-smoke` (one run per cell). **Run `make exp2` (about 2.5 h, 160 runs) before the report** and quote `experiments/results/exp2/live_summary.csv` instead.
+The live numbers above are from the full `make exp2` run on 2026-12-15 (80 theft runs plus two 2-minute parked runs). The first full run exposed a bug: after an outage the bike could wait forever for a lost broker confirmation, so some alerts never arrived. It was fixed (the bike reconnects after 10 s and resends) and the whole live run was repeated; see TD-120.
 
 ## Re-run it yourself
 
@@ -69,7 +69,7 @@ cd backend && uv run python -m theft_detection.traces   # detector on built-in t
 
 - Simulated bikes in Docker; netem profiles approximate real networks; one bike per live run.
 - GPS drift comes from phones (not a bike-mounted receiver). Motion comes from WISDM (a phone in a pocket, not a bike frame). Knocks, wind, GPS jumps and ride vibration are synthetic.
-- The live smoke numbers are single runs; scenario time has 1 s resolution; cloud batches once a second.
+- Live results have 5 runs per cell, enough for the large edge vs cloud differences but not for fine comparisons between profiles; scenario time has 1 s resolution; cloud batches once a second.
 - Payload bytes leave out MQTT/TCP/TLS overhead.
 - The backend's cloud detector state is in memory.
 - Not built: rider-app warnings, ride position stream, dashboard history and service-area editor, real hardware.

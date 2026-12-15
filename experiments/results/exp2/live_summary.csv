@@ -1,0 +1,17 @@
+kind,mode,profile,runs,detected,median_time_to_siren_s,max_time_to_siren_s,siren_during_outage,alerts_stored,median_alert_delay_s
+theft_carry,cloud,good4g,5,5,10.0,10.0,,5,
+theft_carry,cloud,lossy,5,5,10.0,11.0,,5,
+theft_carry,cloud,outage,5,5,47.0,48.0,0/5,5,
+theft_carry,cloud,weak3g,5,5,10.0,10.0,,5,
+theft_carry,edge,good4g,5,5,10.0,10.0,,5,0.1
+theft_carry,edge,lossy,5,5,10.0,10.0,,5,0.3
+theft_carry,edge,outage,5,5,10.0,10.0,5/5,5,39.7
+theft_carry,edge,weak3g,5,5,10.0,10.0,,5,0.2
+tow_out,cloud,good4g,5,5,12.0,20.0,,5,
+tow_out,cloud,lossy,5,5,12.0,21.0,,5,
+tow_out,cloud,outage,5,5,47.0,48.0,0/5,5,
+tow_out,cloud,weak3g,5,5,12.0,20.0,,5,
+tow_out,edge,good4g,5,5,12.0,20.0,,5,0.0
+tow_out,edge,lossy,5,5,12.0,20.0,,5,0.3
+tow_out,edge,outage,5,5,12.0,20.0,5/5,5,36.6
+tow_out,edge,weak3g,5,5,12.0,20.0,,5,0.2
