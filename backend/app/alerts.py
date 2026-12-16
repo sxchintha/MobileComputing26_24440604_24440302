@@ -7,17 +7,17 @@ import logging
 import uuid
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.commands import add_command, from_ms, to_ms
+from app.commands import add_command, from_ms, new_command, to_ms
 from app.config import settings
 from app.db import SessionLocal
-from app.models import OPEN_ALERT_STATUSES, Alert, AlertPosition, AuditLog, Bike, Ride
+from app.models import OPEN_ALERT_STATUSES, Alert, AlertPosition, AuditLog, Bike, Command, Ride
 from app.park import charge, release_spots
 from app.reconcile import lock_bike_row
-from protocol.bodies import AlertAckBody, AlertBody, AlertType, AlertUpdateBody, HealthBody
+from protocol.bodies import AckStatus, AlertAckBody, AlertBody, AlertType, AlertUpdateBody, HealthBody, LockState
 from protocol.envelope import Envelope, MessageType, derive_bike_key, sign
 
 logger = logging.getLogger(__name__)
@@ -192,12 +192,65 @@ async def operator_action(
             add_command(session, bike, alert.ride_id, MessageType.RELEASE, now, alert_id=alert.id)
         if action == "release":
             bike.status = "maintenance"
-            # Sent after the RELEASE: a frozen bike refuses UNLOCK.
-            add_command(session, bike, None, MessageType.UNLOCK, now + timedelta(milliseconds=1))
+            # Sent after the RELEASE: a frozen bike refuses UNLOCK. It names the alert so it can be resent.
+            add_command(session, bike, None, MessageType.UNLOCK, now + timedelta(milliseconds=1), alert_id=alert.id)
     session.add(AuditLog(user_id=operator_id, action=action, alert_id=alert.id, bike_id=bike.id, reason=reason))
     await session.commit()
     logger.warning("operator %s: %s alert %s on bike %s", operator_id, action, alert.id, bike.lock_id)
     return alert
+
+
+def _still_needed(command: Command, alert: Alert, bike: Bike) -> bool:
+    """Whether an operator's command that never reached the bike should be sent again."""
+    if command.type == MessageType.SIREN_OFF:
+        return alert.status == "silenced" and alert.siren_on
+    if command.type == MessageType.RELEASE:
+        return alert.status not in OPEN_ALERT_STATUSES and bike.status in ("frozen", "maintenance")
+    # The recovery team's UNLOCK after a release.
+    return bike.status == "maintenance" and bike.lock_state != LockState.UNLOCKED
+
+
+async def resend_operator_commands(now: datetime) -> None:
+    """Resend an operator's SIREN_OFF, RELEASE or recovery UNLOCK that expired before the bike was reachable.
+
+    Without this, a bike that was offline for longer than a command's lifetime when the operator acted would
+    stay frozen (or sounding) for good, with its alert already closed. Like `resend_relocks`, a command is
+    resent until the bike answers it; an `expired` answer counts as not delivered.
+    """
+    async with SessionLocal() as session:
+        candidates = await session.execute(
+            select(Bike.lock_id, Command.alert_id, Command.type)
+            .join(Bike, Bike.id == Command.bike_id)
+            .where(
+                Command.alert_id.is_not(None),
+                Command.type.in_((MessageType.SIREN_OFF, MessageType.RELEASE, MessageType.UNLOCK)),
+                Command.expires_at <= now,
+                or_(Command.acked_at.is_(None), Command.ack_status == AckStatus.EXPIRED),
+            )
+            .distinct()
+        )
+    # RELEASE before UNLOCK: a frozen bike refuses UNLOCK.
+    order = {MessageType.SIREN_OFF: 0, MessageType.RELEASE: 1, MessageType.UNLOCK: 2}
+    for bike_code, alert_id, kind in sorted(candidates.all(), key=lambda row: order[row[2]]):
+        async with SessionLocal() as session:
+            bike = await lock_bike_row(session, bike_code)
+            alert = await session.get(Alert, alert_id)
+            if bike is None or alert is None:
+                continue
+            latest = await session.scalar(
+                select(Command)
+                .where(Command.bike_id == bike.id, Command.alert_id == alert_id, Command.type == kind)
+                .order_by(Command.issued_at.desc())
+                .limit(1)
+            )
+            undelivered = latest.acked_at is None or latest.ack_status == AckStatus.EXPIRED
+            if latest.expires_at <= now and undelivered and _still_needed(latest, alert, bike):
+                add_command(session, bike, latest.ride_id, kind, now + timedelta(milliseconds=order[kind]),
+                            alert_id=alert_id)
+                logger.warning("resending %s for alert %s to bike %s: the last one was not delivered",
+                               kind, alert_id, bike_code)
+                await session.commit()
+                new_command.set()
 
 
 async def end_ride_on_theft(session: AsyncSession, bike: Bike, locked_at: datetime) -> bool:
