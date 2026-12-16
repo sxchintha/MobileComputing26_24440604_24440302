@@ -257,3 +257,17 @@ Two findings, neither a bug:
 On this machine Experiment 1 was run from a temporary copy with the database port changed to 5433, because `e2e_unlock.py` fixes the port at 5432 and another PostgreSQL uses that port here. The repository was not changed for this.
 
 **Bug found afterwards, while tapping through the rider app:** the "Thanks for riding" screen sometimes went straight to the home screen. The ride screen checks every 5 s whether the system has ended the ride, and it kept checking while the park and summary screens were open on top of it, so once the park succeeded it sent the rider home. The check now runs only while the ride screen is shown. Retested on the emulator: the summary stayed up for over 30 s after parking at SPOT-001, and the leave-the-area scenario still switched the ride screen to "Your ride was ended" (after 25 s).
+
+## Bug cycle across the whole scope (2026-12-16)
+
+Checked: the automated tests, 36 API probes (login, unlock, park, rides, alerts and the bike endpoints, including concurrent unlocks of one bike and concurrent parks at one spot), the broker check and a theft in `security=tls` mode, a theft and the operator's commands in 5 s polling mode, an operator acting during a 50 s outage, the rider app's back button, restarting the app mid-ride and unlocking with the backend stopped, and a rerun of `make exp2-offline` (identical results).
+
+| ID | Severity | Bug | Owner | State |
+| --- | --- | --- | --- | --- |
+| BC-1 | High | An operator's Resolve, False alarm, Release or Silence was lost if the bike was offline for longer than the command's 30 s lifetime. The bike stayed frozen (or sounding) for good, and the alert was already closed, so the operator could not try again. | Theft detection | **Fixed.** The sweeper resends such a command until the bike answers it. Retested live: resolve during a 50 s outage, and B001 was available again once the network returned. |
+| BC-2 | High | In `security=tls` mode the generated certificates have no Authority Key Identifier, which Python 3.13+ refuses. The backend's health check fails (so `make sim security=tls` stops with an error), the bike cannot download the service area (the geofence rule is off), and polling bikes cannot reach the backend. MQTT over TLS still works. Seen with OpenSSL 4.1.1, which no longer adds the field by default. | Unlock feature (`make_certs.sh`) | Open: needs `subjectKeyIdentifier=hash` and `authorityKeyIdentifier=keyid,issuer` in the certificate extensions, then new certificates. |
+| BC-3 | Medium | The operator page shows a stale detection mode and rule: a bike that ever ran cloud detection shows `cloud` from then on, and the rule always shows `fusion`. Display only. | Theft detection | Open |
+| BC-4 | Low | Typed codes are case-sensitive: `bike-b001` gives "That QR code is not a bike". Camera scans are not affected. | Unlock feature | Open |
+| BC-5 | Low | With the backend unreachable, the unlock screen ticks "Request sent" and then says "The bike did not unlock", although the request never reached the server. | Unlock feature | Open |
+
+Not bugs: the first Android back press after a test was taken by Expo's development overlay; `make broker-check` briefly disconnects the real B001 because it logs in as B001; two broker tests failed only because the broker was switched to secure mode while they ran, and pass on the open broker.

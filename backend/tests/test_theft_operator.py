@@ -1,10 +1,12 @@
 """Stage 5 of theft detection: operator actions, delivered to the bike as signed commands."""
 
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
 from sqlalchemy import select, update
 
+from app.alerts import resend_operator_commands
 from app.commands import build_envelope
 from app.db import SessionLocal
 from app.models import Alert, AuditLog, Bike, Command
@@ -222,3 +224,65 @@ async def test_siren_off_ack_is_recorded(client, bike):
     await deliver(bike)
     [queued] = await commands_for_alert()
     assert (queued.ack_status, queued.acked_at is not None) == ("ok", True)
+
+
+# --- operator commands that expire before the bike is reachable ---------------------------------------
+
+
+async def expire_all_commands() -> None:
+    """The bike was offline for longer than every queued command's lifetime."""
+    async with SessionLocal() as session:
+        await session.execute(update(Command).values(issued_at=Command.issued_at - timedelta(minutes=5),
+                                                     expires_at=Command.expires_at - timedelta(minutes=5)))
+        await session.commit()
+
+
+async def test_resolve_during_a_long_outage_still_unfreezes_the_bike(client, bike):
+    alert_id = await open_alert(bike)
+    await client.post(f"/alerts/{alert_id}/resolve", headers=await operator_headers(client))
+    await expire_all_commands()
+
+    # The bike comes back and is handed the old RELEASE: it answers "expired" and stays frozen.
+    [[ack, *_]] = await deliver(bike)
+    assert AckBody.model_validate(ack.body).status == AckStatus.EXPIRED
+    assert bike.state.frozen and (await bike_row()).status == "frozen"
+
+    await resend_operator_commands(datetime.now(UTC))
+    assert [c.type for c in await commands_for_alert()] == ["RELEASE", "RELEASE"]
+    await deliver(bike)
+    assert not bike.state.frozen and (await bike_row()).status == "available"
+
+    # Delivered now, so nothing more is sent.
+    await resend_operator_commands(datetime.now(UTC))
+    assert len(await commands_for_alert()) == 2
+
+
+async def test_release_during_a_long_outage_resends_release_then_unlock(client, bike):
+    alert_id = await open_alert(bike)
+    headers = await operator_headers(client)
+    await client.post(f"/alerts/{alert_id}/release", json={"reason": "recovery team"}, headers=headers)
+    await expire_all_commands()
+
+    await resend_operator_commands(datetime.now(UTC))
+    assert [c.type for c in await commands_for_alert()] == ["RELEASE", "UNLOCK", "RELEASE", "UNLOCK"]
+    await deliver(bike)
+    assert bike.state.lock_state == LockState.UNLOCKED and not bike.state.frozen
+
+
+async def test_silence_during_a_long_outage_is_resent_while_the_siren_sounds(client, bike):
+    alert_id = await open_alert(bike)
+    async with SessionLocal() as session:
+        await session.execute(update(Alert).values(siren_on=True))
+        await session.commit()
+    await client.post(f"/alerts/{alert_id}/silence", headers=await operator_headers(client))
+    await expire_all_commands()
+
+    await resend_operator_commands(datetime.now(UTC))
+    assert [c.type for c in await commands_for_alert()] == ["SIREN_OFF", "SIREN_OFF"]
+
+
+async def test_nothing_is_resent_for_an_alert_still_open(client, bike):
+    await open_alert(bike)
+    await expire_all_commands()
+    await resend_operator_commands(datetime.now(UTC))
+    assert await commands_for_alert() == []
