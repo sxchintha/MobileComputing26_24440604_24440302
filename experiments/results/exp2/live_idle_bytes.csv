@@ -1,0 +1,3 @@
+mode,runs,bytes_per_min,by_type_per_min
+edge,1,752,"{""HEARTBEAT"": 752}"
+cloud,1,18694,"{""HEARTBEAT"": 752, ""MOTION_TELEMETRY"": 17942}"

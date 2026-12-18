@@ -1,6 +1,7 @@
-.PHONY: help broker-setup broker-check up sim down ps logs db-reset migrate migration seed api test e2e exp1-smoke exp1 exp1-summary exp1-keepalive exp1-keepalive-summary exp1-clear bike netem
+.PHONY: help broker-setup broker-check up sim down ps logs db-reset migrate migration seed api test e2e exp1-smoke exp1 exp1-summary exp1-keepalive exp1-keepalive-summary exp1-clear exp2-data exp2-offline exp2-smoke exp2 theft-reset bike netem
 
 BACKEND = cd backend && uv run
+EXP2_LIVE = cd backend && PYTHONPATH=. uv run --with matplotlib python -u ../experiments/scripts/exp2_live.py
 EXP1 = cd backend && PYTHONPATH=. uv run python -u ../experiments/scripts/exp1_unlock.py
 EXP1_SUMMARY = $(BACKEND) python ../experiments/scripts/exp1_summary.py
 EXP1_TRAFFIC = $(BACKEND) python ../experiments/scripts/exp1_traffic.py
@@ -16,6 +17,14 @@ COMPOSE_ALL = docker compose --profile app
 # How a bike gets its commands, and how often it asks in poll mode.
 mode ?= mqtt
 interval ?= 5
+# Theft detection on the simulated bike: make sim scenario=theft rule=gps_only speed=4
+theft ?= false
+scenario ?=
+rule ?= fusion
+# Where theft is decided: edge (on the bike) or cloud (on the backend, from streamed samples).
+detect ?= edge
+speed ?= 1
+THEFT_ENV = BIKE_THEFT=$(theft) BIKE_SCENARIO=$(scenario) BIKE_DETECTION_RULE=$(rule) BIKE_DETECTION_MODE=$(detect) BIKE_SCENARIO_SPEED=$(speed)
 # How bikes' traffic is secured: open (anyone may use the broker), auth (broker logins and topic rules) or tls
 # (those, with TLS on the broker and HTTPS on the backend).
 security ?= open
@@ -56,9 +65,9 @@ broker-setup: ## Make the certificates and the broker's logins (needs the databa
 up: ## Start Postgres, Mosquitto and the router (waits until healthy): make up security=open|auth|tls
 	$(SECURITY_ENV) docker compose up -d --build --wait
 
-sim: ## Start everything, with the backend and bike B001 in Docker: make sim mode=poll interval=5 security=tls
+sim: ## Start everything, with the backend and bike B001 in Docker: make sim mode=poll interval=5 security=tls [scenario=theft rule=fusion detect=edge|cloud speed=1]
 	$(BACKEND) python -m app.set_mode B001 $(mode)
-	key=$$($(DERIVE_BIKE_KEY) B001) && BIKE_KEY="$$key" BIKE_MODE=$(mode) BIKE_POLL_SECONDS=$(interval) $(SECURITY_ENV) $(COMPOSE_ALL) up -d --build --wait
+	key=$$($(DERIVE_BIKE_KEY) B001) && BIKE_KEY="$$key" BIKE_MODE=$(mode) BIKE_POLL_SECONDS=$(interval) $(THEFT_ENV) $(SECURITY_ENV) $(COMPOSE_ALL) up -d --build --wait
 
 down: ## Stop the stack, keeping data
 	$(COMPOSE_ALL) down
@@ -118,6 +127,12 @@ exp1-keepalive-summary: ## Summarize the keepalive sweep as CSV in experiments/r
 	$(EXP1_SUMMARY) $(KEEPALIVE_DATA)/unlocks.csv --out $(KEEPALIVE_RESULTS)/summary.csv
 	$(EXP1_TRAFFIC) $(KEEPALIVE_DATA)/unlocks_pcap --out $(KEEPALIVE_RESULTS)/traffic.csv
 
+exp2-data: ## Experiment 2: download the GPS drift and motion datasets, measure drift, compose scenarios
+	$(BACKEND) --with pyproj python -u ../experiments/scripts/exp2_data.py
+
+exp2-offline: ## Experiment 2: sweep the detection thresholds over the scenarios (about 1 min); CSV and plots in experiments/results/exp2/
+	$(BACKEND) --with matplotlib python ../experiments/scripts/exp2_offline.py
+
 exp1-clear: ## Move earlier Experiment 1 results to experiments/archive/, so the next run starts from zero
 	@if pgrep -f '[e]xp1_unlock' >/dev/null; then echo 'an experiment is running; stop it first' >&2; exit 1; fi
 	@set -e; moved=; \
@@ -129,10 +144,21 @@ exp1-clear: ## Move earlier Experiment 1 results to experiments/archive/, so the
 	done; \
 	if [ -n "$$moved" ]; then echo 'moved to $(ARCHIVE)'; else echo 'nothing to clear'; fi
 
-bike: ## Run one simulated bike on the host: make bike id=B001 mode=longpoll
+bike: ## Run one simulated bike on the host: make bike id=B001 mode=longpoll [scenario=theft rule=fusion detect=edge|cloud speed=1]
 	@test -n "$(id)" || (echo 'usage: make bike id=B001 [mode=mqtt|poll|longpoll] [interval=5]' && exit 1)
 	$(BACKEND) python -m app.set_mode $(id) $(mode)
-	key=$$($(DERIVE_BIKE_KEY) $(id)) && cd backend && BIKE_ID=$(id) BIKE_KEY="$$key" BIKE_MODE=$(mode) BIKE_POLL_SECONDS=$(interval) $(HOST_SECURITY_ENV) uv run python -m bike_simulator
+	key=$$($(DERIVE_BIKE_KEY) $(id)) && cd backend && BIKE_ID=$(id) BIKE_KEY="$$key" BIKE_MODE=$(mode) BIKE_POLL_SECONDS=$(interval) $(THEFT_ENV) $(HOST_SECURITY_ENV) uv run python -m bike_simulator
+
+exp2-smoke: ## Experiment 2 live, short: one theft, edge and cloud, good4g and outage (about 8 min; needs make sim)
+	$(EXP2_LIVE) --smoke
+
+exp2: ## Experiment 2 live: 5 carried + 5 towed thefts x edge/cloud x 4 profiles, plus idle bytes (about 2.5 h; needs make sim)
+	$(EXP2_LIVE)
+
+theft-reset: ## Development: close B001's theft alerts, unfreeze it and clear the Docker bike's saved state
+	$(BACKEND) python -m app.theft_reset B001
+	$(COMPOSE_ALL) rm -sf bike
+	docker run --rm -v bikeshare_bike_state:/data busybox rm -f /data/B001.json /data/B001.tmp /data/B001.area.json
 
 netem: ## Apply a network profile: make netem p=weak3g (good4g|weak3g|lossy|outage|clear)
 	@test -n "$(p)" || (echo 'usage: make netem p=<profile>' && exit 1)

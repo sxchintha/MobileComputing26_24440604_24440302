@@ -10,12 +10,14 @@ import aiomqtt
 from pydantic import ValidationError
 from sqlalchemy import select
 
-from app.commands import build_envelope, from_ms, new_command
+from app.alerts import alert_ack, apply_health, record_alert, record_update
+from app.cloud_detection import CloudDetector
+from app.commands import COMMAND_TYPES, build_envelope, from_ms, new_command
 from app.config import settings
 from app.db import SessionLocal
 from app.models import Bike, Command
 from app.reconcile import apply_ack, apply_offline, apply_state
-from protocol.bodies import AckBody, OfflineBody, StateBody
+from protocol.bodies import AckBody, AlertBody, AlertUpdateBody, HealthBody, MotionTelemetryBody, OfflineBody, StateBody
 from protocol.envelope import (
     Envelope,
     MessageType,
@@ -34,9 +36,13 @@ BROKER_USER = "bikeshare-backend"
 TOPIC_TYPES = {
     "ack": {MessageType.ACK},
     "status": {MessageType.STATE, MessageType.HEARTBEAT, MessageType.OFFLINE},
+    "alert": {MessageType.ALERT, MessageType.ALERT_UPDATE},
+    "telemetry": {MessageType.MOTION_TELEMETRY},
 }
 
 Publish = Callable[[str, bytes, int], Awaitable[None]]
+# Sends a reply to the bike: over MQTT on its command topic, over HTTP in the response.
+Reply = Callable[[Envelope], Awaitable[None]]
 
 
 def read_message(topic: str, payload: bytes) -> Envelope | None:
@@ -61,18 +67,42 @@ class Inbox:
 
     def __init__(self) -> None:
         self._latest_status: dict[str, tuple[str, int]] = {}  # bike -> (session_id, seq)
+        self.cloud = CloudDetector()  # cloud-mode theft detection, fed by MOTION_TELEMETRY
 
-    async def handle(self, topic: str, payload: bytes) -> bool:
-        """Apply a message from a bike. False means it was refused."""
+    async def handle(self, topic: str, payload: bytes, reply: Reply | None = None) -> bool:
+        """Apply a message from a bike. False means it was refused. `reply` sends ALERT_ACKs."""
         message = read_message(topic, payload)
         if message is None or message.seq is None:
             return False
         try:
-            await self._apply(message, message.seq)
+            if message.type in TOPIC_TYPES["alert"]:
+                await self._apply_alert(message, message.seq, reply)
+            elif message.type == MessageType.MOTION_TELEMETRY:
+                await self._apply_telemetry(message)
+            else:
+                await self._apply(message, message.seq)
         except ValidationError:
             logger.warning("invalid body in %s from %s", message.type, message.bike_id)
             return False
         return True
+
+    async def _apply_alert(self, message: Envelope, seq: int, reply: Reply | None) -> None:
+        now = datetime.now(UTC)
+        async with SessionLocal() as session:
+            if message.type == MessageType.ALERT_UPDATE:
+                await record_update(session, message.bike_id, AlertUpdateBody.model_validate(message.body))
+                return
+            alert_id = await record_alert(session, message.bike_id, seq, AlertBody.model_validate(message.body), now)
+        # Acknowledged only after the alert is committed, so the bike resends until it is safely stored.
+        if alert_id is not None and reply is not None:
+            await reply(alert_ack(message.bike_id, seq, alert_id, now))
+
+    async def _apply_telemetry(self, message: Envelope) -> None:
+        async with SessionLocal() as session:
+            raised = await self.cloud.handle(session, message.bike_id, MotionTelemetryBody.model_validate(message.body),
+                                             datetime.now(UTC))
+        if raised is not None:
+            new_command.set()  # the SIREN_ON goes out at once
 
     async def _apply(self, message: Envelope, seq: int) -> None:
         now = datetime.now(UTC)
@@ -88,6 +118,8 @@ class Inbox:
                 state = StateBody.model_validate(message.body)
                 await apply_state(session, message.bike_id, state, from_ms(message.issued_at), now)
                 self._latest_status[message.bike_id] = (state.session_id, seq)
+                if "siren_health" in message.body:  # sent only by bikes with theft detection on
+                    await apply_health(session, message.bike_id, HealthBody.model_validate(message.body), now)
 
 
 async def dispatch_pending(publish: Publish) -> None:
@@ -98,7 +130,7 @@ async def dispatch_pending(publish: Publish) -> None:
             .join(Bike, Bike.id == Command.bike_id)
             .where(
                 Command.mode == "mqtt",
-                Command.type.in_((MessageType.UNLOCK, MessageType.LOCK)),
+                Command.type.in_(COMMAND_TYPES),
                 Command.delivered_at.is_(None),
                 Command.acked_at.is_(None),
                 Command.expires_at > datetime.now(UTC),
@@ -124,11 +156,14 @@ async def send_commands(client: aiomqtt.Client) -> None:
 
 
 async def receive_messages(client: aiomqtt.Client, inbox: Inbox) -> None:
+    async def reply(envelope: Envelope) -> None:
+        await client.publish(f"bikes/{envelope.bike_id}/cmd", encode(envelope), qos=1)
+
     async for message in client.messages:
         if not isinstance(message.payload, bytes):
             continue
         try:
-            await inbox.handle(str(message.topic), message.payload)
+            await inbox.handle(str(message.topic), message.payload, reply)
         except Exception:  # one failed message must not stop the ones after it
             logger.exception("could not handle a message on %s", message.topic)
 

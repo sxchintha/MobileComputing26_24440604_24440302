@@ -98,6 +98,12 @@ async def apply_ack(session: AsyncSession, bike_code: str, ack: AckBody, now: da
             await release_spots(session, bike.id)  # rejected, so the rider can try again at once
     elif first and relocking and command.ride_id == relocking.ride_id and ack.state == LockState.LOCKED:
         bike.status = "available"
+    elif first and command.type == MessageType.RELEASE and ack.status == AckStatus.OK and bike.status == "frozen":
+        # The bike has unfrozen itself. Another open theft alert keeps it frozen here too.
+        from app.alerts import has_open_freezing_alert
+
+        if not await has_open_freezing_alert(session, bike.id):
+            bike.status = "available"
     await session.commit()
 
 
@@ -110,6 +116,12 @@ async def apply_state(
 
     relocking = await pending_relock(session, bike)
     bike.lock_state = state.lock_state
+    if state.lock_state == LockState.LOCKED and bike.status == "in_ride":
+        from app.alerts import end_ride_on_theft
+
+        if await end_ride_on_theft(session, bike, reported_at):
+            await session.commit()
+            return
     if state.lock_state == LockState.LOCKED and relocking:
         bike.status = "available"
     elif state.last_cmd_msg_id is not None:
@@ -195,6 +207,10 @@ async def sweep(now: datetime) -> None:
     await fail_overdue_unlocks(now)
     await release_unanswered_parks(now)
     await resend_relocks(now)
+    from app.alerts import raise_contact_lost, resend_operator_commands  # imported here: app.alerts imports this module
+
+    await raise_contact_lost(now)
+    await resend_operator_commands(now)
 
 
 async def run_sweeper() -> None:

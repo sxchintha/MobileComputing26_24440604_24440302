@@ -111,9 +111,20 @@ services:
       BIKE_MQTT_CA: ${MQTT_CA:-}
       BIKE_MQTT_KEEPALIVE: ${BIKE_MQTT_KEEPALIVE:-60}
       BIKE_STATE_FILE: ${BIKE_STATE_FILE:-/data/${BIKE_ID:-B001}.json}
+      # Theft detection: off unless asked for (`make sim theft=true` or `scenario=theft`).
+      BIKE_THEFT: ${BIKE_THEFT:-false}
+      BIKE_SCENARIO: ${BIKE_SCENARIO:-}
+      BIKE_SCENARIO_SPEED: ${BIKE_SCENARIO_SPEED:-1}
+      BIKE_SCENARIO_SKIP: ${BIKE_SCENARIO_SKIP:-0}
+      BIKE_SCENARIO_DIR: /scenarios
+      BIKE_DETECTION_RULE: ${BIKE_DETECTION_RULE:-fusion}
+      BIKE_HOME_LAT: ${BIKE_HOME_LAT:-6.90229808309589}
+      BIKE_HOME_LON: ${BIKE_HOME_LON:-79.8611393067421}
+      BIKE_DETECTION_MODE: ${BIKE_DETECTION_MODE:-edge}
     volumes:
       - bike_state:/data
       - ./docker/mosquitto/certs:/certs:ro
+      - ./experiments/data/exp2/scenarios:/scenarios:ro
     depends_on:
       - router
       - mosquitto

@@ -42,3 +42,7 @@ mobile_app/android/local.properties
 
 # Logs
 *.log
+
+# Experiment 2 public datasets, downloaded by exp2_data.py
+experiments/data/exp2/raw/
+experiments/data/exp2/drift/

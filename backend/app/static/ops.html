@@ -1,0 +1,225 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rōda · Operator</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<style>
+  :root {
+    --ink: #1c1f23; --muted: #5f6b76; --line: #e3e6ea; --bg: #f6f7f9; --card: #fff;
+    --green: #1a7f37; --amber: #b26a00; --red: #c62828; --blue: #2563eb; --grey: #7a8591;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--ink); background: var(--bg); }
+  header { display: flex; align-items: center; gap: 16px; padding: 10px 20px; background: var(--card); border-bottom: 1px solid var(--line); }
+  header h1 { font-size: 16px; margin: 0; }
+  header .spacer { flex: 1; }
+  header .meta { color: var(--muted); font-size: 12px; }
+  nav button { background: none; border: 0; padding: 6px 10px; border-radius: 6px; cursor: pointer; color: var(--muted); font: inherit; }
+  nav button.on { background: var(--bg); color: var(--ink); font-weight: 600; }
+  .banner { display: none; padding: 8px 20px; background: #fff4e0; color: var(--amber); border-bottom: 1px solid #f0d9b0; font-weight: 500; }
+  main { display: grid; grid-template-columns: 1fr 380px; height: calc(100vh - 49px); }
+  #map { height: 100%; }
+  aside { overflow-y: auto; background: var(--card); border-left: 1px solid var(--line); padding: 16px; }
+  h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 4px 0 12px; }
+  .card { border: 1px solid var(--line); border-left: 4px solid var(--red); border-radius: 8px; padding: 12px; margin-bottom: 10px; cursor: pointer; }
+  .card.silenced { border-left-color: var(--amber); }
+  .card.selected { box-shadow: 0 0 0 2px var(--blue); }
+  .card .top { display: flex; justify-content: space-between; font-weight: 600; }
+  .card .sub { color: var(--muted); font-size: 12px; margin-top: 2px; }
+  .chip { display: inline-block; font-size: 11px; padding: 1px 8px; border-radius: 10px; background: var(--bg); color: var(--muted); margin-right: 4px; }
+  .chip.red { background: #fdecec; color: var(--red); } .chip.amber { background: #fff4e0; color: var(--amber); }
+  .chip.green { background: #e7f5ec; color: var(--green); }
+  .actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+  .actions button { font: inherit; font-size: 12px; padding: 5px 10px; border-radius: 6px; border: 1px solid var(--line); background: var(--card); cursor: pointer; }
+  .actions button.primary { background: var(--green); border-color: var(--green); color: #fff; }
+  .actions button.danger { color: var(--red); border-color: #f2c4c4; }
+  .empty { color: var(--muted); padding: 24px 0; text-align: center; }
+  .timeline { margin: 12px 0 0; padding: 0; list-style: none; font-size: 12px; }
+  .timeline li { padding: 4px 0 4px 12px; border-left: 2px solid var(--line); color: var(--muted); }
+  .timeline b { color: var(--ink); font-weight: 600; }
+  table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  th, td { text-align: left; padding: 6px 4px; border-bottom: 1px solid var(--line); }
+  th { color: var(--muted); font-weight: 500; }
+  .legend { display: flex; gap: 12px; flex-wrap: wrap; font-size: 12px; color: var(--muted); margin-bottom: 14px; }
+  .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 4px; vertical-align: -1px; border: 2px solid #fff; box-shadow: 0 0 0 1px #0002; }
+  #login { position: fixed; inset: 0; background: var(--bg); display: flex; align-items: center; justify-content: center; z-index: 2000; }
+  #login form { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 28px; width: 320px; }
+  #login h1 { font-size: 18px; margin: 0 0 4px; } #login p { color: var(--muted); margin: 0 0 18px; font-size: 13px; }
+  #login input { width: 100%; padding: 9px 10px; margin-bottom: 10px; border: 1px solid var(--line); border-radius: 6px; font: inherit; }
+  #login button { width: 100%; padding: 10px; background: var(--green); color: #fff; border: 0; border-radius: 6px; font: inherit; font-weight: 600; cursor: pointer; }
+  #login .err { color: var(--red); font-size: 12px; min-height: 16px; }
+</style>
+</head>
+<body>
+<div id="login">
+  <form>
+    <h1>Operator sign in</h1>
+    <p>Theft alerts and fleet status</p>
+    <input name="email" type="email" placeholder="Email" value="operator@example.com" required>
+    <input name="password" type="password" placeholder="Password" required>
+    <div class="err"></div>
+    <button>Sign in</button>
+  </form>
+</div>
+<header>
+  <h1>Rōda · Operator</h1>
+  <nav><button data-view="alerts" class="on">Alerts</button><button data-view="bikes">Bikes</button></nav>
+  <div class="spacer"></div>
+  <span class="meta" id="refreshed"></span>
+  <span class="meta" id="who"></span>
+  <nav><button id="signout">Sign out</button></nav>
+</header>
+<div class="banner" id="banner"></div>
+<main>
+  <div id="map"></div>
+  <aside>
+    <div class="legend">
+      <span><span class="dot" style="background:var(--green)"></span>Available</span>
+      <span><span class="dot" style="background:var(--blue)"></span>In ride</span>
+      <span><span class="dot" style="background:var(--red)"></span>Frozen (theft)</span>
+      <span><span class="dot" style="background:var(--grey)"></span>Maintenance</span>
+    </div>
+    <section id="view-alerts"><h2>Open alerts</h2><div id="alerts"></div><div id="detail"></div></section>
+    <section id="view-bikes" hidden><h2>Bike health</h2><table id="bikes"></table></section>
+  </aside>
+</main>
+<script>
+const COLORS = { available: "#1a7f37", in_ride: "#2563eb", frozen: "#c62828", maintenance: "#7a8591" };
+const LABELS = { motion_theft: "Theft (motion)", geofence_exit_parked: "Left service area (parked)",
+  geofence_exit_ride: "Left service area (ride)", siren_tamper: "Siren tampered", contact_lost: "Contact lost" };
+let token = sessionStorage.getItem("opsToken");
+let selected = null, lastGood = null;
+const map = L.map("map", { zoomControl: true }).setView([6.904, 79.863], 16);
+L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, attribution: "© OpenStreetMap" }).addTo(map);
+const areaLayer = L.layerGroup().addTo(map), bikeLayer = L.layerGroup().addTo(map), trailLayer = L.layerGroup().addTo(map);
+let fitted = false;
+
+async function api(path, options = {}) {
+  const resp = await fetch(path, { ...options, headers: { "Content-Type": "application/json",
+    Authorization: `Bearer ${token}`, ...(options.headers || {}) } });
+  if (resp.status === 401 || resp.status === 403) { signOut(); throw new Error("signed out"); }
+  if (!resp.ok) throw new Error((await resp.json().catch(() => ({}))).detail || resp.status);
+  return resp.status === 204 ? null : resp.json();
+}
+const ago = (iso) => { if (!iso) return "never"; const s = (Date.now() - new Date(iso)) / 1000;
+  return s < 60 ? `${Math.round(s)} s ago` : s < 3600 ? `${Math.round(s / 60)} min ago` : new Date(iso).toLocaleString(); };
+const esc = (v) => String(v ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+
+async function refresh() {
+  try {
+    const state = await api("/ops/state");
+    lastGood = new Date();
+    document.getElementById("banner").style.display = "none";
+    draw(state);
+  } catch (e) {
+    if (e.message === "signed out") return;
+    const banner = document.getElementById("banner");
+    banner.textContent = `Backend unreachable (${e.message}). Showing data from ${lastGood ? lastGood.toLocaleTimeString() : "—"}; retrying every 3 s.`;
+    banner.style.display = "block";
+  }
+  document.getElementById("refreshed").textContent = lastGood ? `Updated ${lastGood.toLocaleTimeString()}` : "";
+}
+
+function draw(state) {
+  areaLayer.clearLayers(); bikeLayer.clearLayers();
+  if (state.geofence) {
+    const poly = L.polygon(state.geofence.polygon, { color: "#1a7f37", weight: 2, fillOpacity: 0.04, dashArray: "6 4" })
+      .bindTooltip(`Service area v${state.geofence.version} · margin ${state.geofence.margin_m} m`).addTo(areaLayer);
+    if (!fitted) { map.fitBounds(poly.getBounds(), { padding: [30, 30] }); fitted = true; }
+  }
+  for (const b of state.bikes) {
+    if (b.lat == null) continue;
+    L.circleMarker([b.lat, b.lon], { radius: b.status === "frozen" ? 9 : 6, color: "#fff", weight: 2,
+      fillColor: COLORS[b.status] || "#7a8591", fillOpacity: 1 })
+      .bindTooltip(`${b.bike} · ${b.status}${b.battery_pct != null ? ` · ${b.battery_pct}%` : ""}`).addTo(bikeLayer);
+  }
+  const list = document.getElementById("alerts");
+  list.innerHTML = state.alerts.length ? "" : '<div class="empty">No open alerts</div>';
+  for (const a of state.alerts) {
+    const card = document.createElement("div");
+    card.className = `card ${a.status}${selected === a.id ? " selected" : ""}`;
+    card.innerHTML = `<div class="top"><span>${esc(a.bike)} · ${esc(LABELS[a.type] || a.type)}</span><span>#${a.id}</span></div>
+      <div class="sub">${ago(a.received_at)} · decided on ${esc(a.decided_on)}${a.rule ? ` (${esc(a.rule)})` : ""}
+        ${a.distance_m != null ? ` · ${a.distance_m} m moved` : ""}</div>
+      <div style="margin-top:6px">${a.siren_on ? '<span class="chip red">Siren on</span>' : '<span class="chip">Siren off</span>'}
+        <span class="chip ${a.status === "silenced" ? "amber" : "red"}">${esc(a.status)}</span>
+        ${a.ride_id ? `<span class="chip">Ride ${a.ride_id}</span>` : ""}</div>
+      <div class="actions">
+        ${a.status === "open" ? '<button data-act="silence">Silence</button>' : ""}
+        <button class="primary" data-act="resolve">Resolve</button>
+        <button data-act="false-alarm">False alarm</button>
+        <button class="danger" data-act="release">Release lock…</button>
+      </div>`;
+    card.onclick = (ev) => { const act = ev.target.dataset.act; act ? action(a, act) : select(a.id); };
+    list.appendChild(card);
+  }
+  if (selected && !state.alerts.some((a) => a.id === selected)) { selected = null; trailLayer.clearLayers(); document.getElementById("detail").innerHTML = ""; }
+  if (selected) select(selected, false);
+  const rows = state.bikes.map((b) => `<tr><td><b>${esc(b.bike)}</b></td>
+    <td><span class="dot" style="background:${COLORS[b.status] || "#7a8591"}"></span>${esc(b.status)}</td>
+    <td>${b.siren_health === "ok" ? '<span class="chip green">ok</span>' : `<span class="chip red">${esc(b.siren_health)}</span>`}</td>
+    <td>${b.battery_pct ?? "—"}${b.battery_pct != null ? "%" : ""}</td><td>${esc(b.detection_mode)}</td><td>${ago(b.last_heartbeat_at)}</td></tr>`);
+  document.getElementById("bikes").innerHTML =
+    `<tr><th>Bike</th><th>Status</th><th>Siren</th><th>Battery</th><th>Detection</th><th>Heartbeat</th></tr>${rows.join("")}`;
+}
+
+async function select(id, zoom = true) {
+  selected = id;
+  document.querySelectorAll(".card").forEach((c) => c.classList.toggle("selected", c.querySelector(".top span:last-child").textContent === `#${id}`));
+  const d = await api(`/alerts/${id}`);
+  trailLayer.clearLayers();
+  const pts = d.trail.map((p) => [p.lat, p.lon]);
+  if (pts.length) {
+    L.polyline(pts, { color: "#c62828", weight: 3 }).addTo(trailLayer);
+    L.circleMarker(pts[pts.length - 1], { radius: 7, color: "#c62828", fillColor: "#fff", fillOpacity: 1, weight: 3 })
+      .bindTooltip(`Last fix ${new Date(d.trail[d.trail.length - 1].t).toLocaleTimeString()}`).addTo(trailLayer);
+    if (zoom) map.fitBounds(L.latLngBounds(pts).pad(0.5), { maxZoom: 18 });
+  }
+  const events = [[d.alert.detected_at, `<b>Detected</b> on ${esc(d.alert.decided_on)}`],
+    [d.alert.received_at, "<b>Received</b> by the backend"],
+    ...d.audit.map((a) => [a.at, `<b>${esc(a.action)}</b> by ${esc(a.by)}${a.reason ? ` — “${esc(a.reason)}”` : ""}`])];
+  document.getElementById("detail").innerHTML = `<h2 style="margin-top:18px">Alert #${id} · ${d.trail.length} tracked positions</h2>
+    <ul class="timeline">${events.map(([t, txt]) => `<li>${new Date(t).toLocaleTimeString()} · ${txt}</li>`).join("")}</ul>`;
+}
+
+async function action(alert, act) {
+  let body = {};
+  if (act === "release") {
+    const reason = prompt(`Release the lock of ${alert.bike}? It will open for a recovery team and go to maintenance.\nReason (required):`);
+    if (!reason || !reason.trim()) return;
+    body = { reason };
+  }
+  try { await api(`/alerts/${alert.id}/${act}`, { method: "POST", body: JSON.stringify(body) }); }
+  catch (e) { alert && window.alert(`Could not ${act}: ${e.message}`); }
+  refresh();
+}
+
+function signOut() { token = null; sessionStorage.removeItem("opsToken"); document.getElementById("login").style.display = "flex"; }
+document.getElementById("signout").onclick = signOut;
+document.querySelector("#login form").onsubmit = async (ev) => {
+  ev.preventDefault();
+  const f = new FormData(ev.target), err = ev.target.querySelector(".err");
+  const resp = await fetch("/auth/login", { method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ email: f.get("email"), password: f.get("password") }) });
+  if (!resp.ok) { err.textContent = "Wrong email or password"; return; }
+  const data = await resp.json();
+  const me = await fetch("/me", { headers: { Authorization: `Bearer ${data.token}` } }).then((r) => r.json()).catch(() => ({}));
+  if (me.role !== "operator") { err.textContent = "This account is not an operator"; return; }
+  token = data.token; sessionStorage.setItem("opsToken", token);
+  document.getElementById("who").textContent = f.get("email");
+  document.getElementById("login").style.display = "none";
+  refresh();
+};
+document.querySelectorAll("nav button[data-view]").forEach((b) => b.onclick = () => {
+  document.querySelectorAll("nav button[data-view]").forEach((x) => x.classList.toggle("on", x === b));
+  document.getElementById("view-alerts").hidden = b.dataset.view !== "alerts";
+  document.getElementById("view-bikes").hidden = b.dataset.view !== "bikes";
+});
+if (token) { document.getElementById("login").style.display = "none"; refresh(); }
+setInterval(() => token && refresh(), 3000);
+</script>
+</body>
+</html>

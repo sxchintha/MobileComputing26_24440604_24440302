@@ -1,9 +1,11 @@
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useCallback, useEffect, useState } from 'react';
-import { ActivityIndicator, Button, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
 
 import { ApiError, describeError, getCurrentRide, getMe, NetworkError, park } from '../api';
 import { useSession } from '../session';
+import { colors, radius, type } from '../theme';
+import { Badge, Button } from '../ui';
 
 // The lock command lives 30 s and the backend waits 5 s more for the bike's reply.
 const WAIT_LIMIT_MS = 40_000;
@@ -88,25 +90,51 @@ const EndingScreen = () => {
   return (
     <View style={styles.container}>
       {phase.state === 'working' && (
-        <>
-          <ActivityIndicator size="large" />
-          <Text style={styles.title}>Locking the bike…</Text>
-        </>
+        <View style={styles.body}>
+          <ActivityIndicator size="large" color={colors.primary} style={styles.spinner} />
+          <Text style={type.display}>Locking the bike…</Text>
+          <Text style={type.body}>Checking the spot and waiting for the bike to lock. Keep the bike in the bay.</Text>
+        </View>
       )}
       {phase.state === 'ended' && (
         <>
-          <Text style={styles.title}>Ride ended</Text>
-          {phase.chargedCents !== null && <Text>Charged {formatMoney(phase.chargedCents)}</Text>}
-          <Button title="Done" onPress={() => router.replace('/')} />
+          <View style={styles.body}>
+            <Badge symbol="✓" tone="success" />
+            <Text style={type.display}>Thanks for riding</Text>
+            <Text style={type.body}>The bike is locked and your ride has ended.</Text>
+            <View style={styles.receipt}>
+              <View style={styles.receiptRow}>
+                <Text style={type.small}>Parked at</Text>
+                <Text style={styles.receiptValue}>{spot}</Text>
+              </View>
+              {phase.chargedCents !== null && (
+                <View style={[styles.receiptRow, styles.receiptLast]}>
+                  <Text style={type.small}>Charged</Text>
+                  <Text style={styles.receiptValue}>{formatMoney(phase.chargedCents)}</Text>
+                </View>
+              )}
+            </View>
+          </View>
+          <View style={styles.actions}>
+            <Button title="Done" onPress={() => router.replace('/')} />
+          </View>
         </>
       )}
       {phase.state === 'failed' && (
         <>
-          <Text style={styles.title}>Ride not ended</Text>
-          <Text style={styles.message}>{phase.message}</Text>
-          <Button title="Try again" onPress={retry} />
-          <Button title="Use another spot" onPress={() => router.replace({ pathname: '/park', params: { rideId } })} />
-          <Button title="Back to ride" color="#666" onPress={() => router.replace('/ride')} />
+          <View style={styles.body}>
+            <Badge symbol="P" tone="warning" />
+            <Text style={type.display}>You can&apos;t park here</Text>
+            <Text style={type.body}>Your ride is still running.</Text>
+            <View style={styles.reason}>
+              <Text style={type.body}>{phase.message}</Text>
+            </View>
+          </View>
+          <View style={styles.actions}>
+            <Button title="Scan another spot" onPress={() => router.replace({ pathname: '/park', params: { rideId } })} />
+            <Button title="Try this spot again" variant="secondary" onPress={retry} />
+            <Button title="Back to ride" variant="link" onPress={() => router.replace('/ride')} />
+          </View>
         </>
       )}
     </View>
@@ -116,7 +144,19 @@ const EndingScreen = () => {
 export default EndingScreen;
 
 const styles = StyleSheet.create({
-  container: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 12, padding: 24 },
-  title: { fontSize: 22, fontWeight: '600' },
-  message: { textAlign: 'center' },
+  container: { flex: 1, padding: 24, paddingBottom: 28, backgroundColor: colors.background },
+  body: { flex: 1, justifyContent: 'center', gap: 14 },
+  spinner: { alignSelf: 'flex-start', transform: [{ scale: 1.4 }], marginBottom: 8 },
+  receipt: { borderWidth: 1, borderColor: colors.divider, borderRadius: radius.card, marginTop: 6 },
+  receiptRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    padding: 14,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.surface,
+  },
+  receiptLast: { borderBottomWidth: 0 },
+  receiptValue: { fontSize: 15, fontWeight: '600', color: colors.ink },
+  reason: { borderWidth: 2, borderColor: colors.warning, backgroundColor: '#FFFBF5', borderRadius: radius.control, padding: 14 },
+  actions: { gap: 10 },
 });

@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response,
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import select
 
-from app.commands import build_envelope, new_command
+from app.commands import COMMAND_TYPES, build_envelope, new_command
 from app.config import settings
 from app.db import SessionLocal
 from app.models import Bike, Command
@@ -41,7 +41,7 @@ async def take_pending(bike_code: str) -> list[bytes]:
             .where(
                 Bike.lock_id == bike_code,
                 Command.mode.in_(("poll", "longpoll")),
-                Command.type.in_((MessageType.UNLOCK, MessageType.LOCK)),
+                Command.type.in_(COMMAND_TYPES),
                 Command.acked_at.is_(None),
                 Command.expires_at > now,
             )
@@ -85,3 +85,24 @@ async def acks(bike_id: str, request: Request) -> None:
 @router.post("/status", status_code=status.HTTP_204_NO_CONTENT)
 async def report_status(bike_id: str, request: Request) -> None:
     await receive(request, bike_id, "status")
+
+
+@router.post("/alerts")
+async def alerts(bike_id: str, request: Request) -> Response:
+    """ALERT and ALERT_UPDATE from a polling bike. ALERT_ACKs come back in the response."""
+    replies: list[bytes] = []
+
+    async def reply(envelope) -> None:
+        replies.append(encode(envelope))
+
+    if not await request.app.state.inbox.handle(f"bikes/{bike_id}/alert", await request.body(), reply):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "invalid_message")
+    return Response(b'{"replies":[' + b",".join(replies) + b"]}", media_type="application/json")
+
+
+@router.post("/telemetry")
+async def telemetry(bike_id: str, request: Request) -> Response:
+    """MOTION_TELEMETRY from a polling bike in cloud detection mode."""
+    if not await request.app.state.inbox.handle(f"bikes/{bike_id}/telemetry", await request.body()):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "invalid_message")
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

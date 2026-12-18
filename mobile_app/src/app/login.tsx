@@ -1,8 +1,12 @@
 import { useState } from 'react';
-import { ActivityIndicator, Button, StyleSheet, Text, TextInput, View } from 'react-native';
+import { KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { describeError, login } from '../api';
 import { useSession } from '../session';
+import { colors, radius, type } from '../theme';
+import { Banner, Button } from '../ui';
+import { Logo } from '../Logo';
 
 const LoginScreen = () => {
   const { signIn } = useSession();
@@ -23,34 +27,80 @@ const LoginScreen = () => {
   };
 
   return (
-    <View style={styles.container}>
-      <TextInput
-        style={styles.input}
-        placeholder="Email"
-        autoCapitalize="none"
-        autoCorrect={false}
-        keyboardType="email-address"
-        value={email}
-        onChangeText={setEmail}
-      />
-      <TextInput
-        style={styles.input}
-        placeholder="Password"
-        secureTextEntry
-        value={password}
-        onChangeText={setPassword}
-        onSubmitEditing={submit}
-      />
-      {error && <Text style={styles.error}>{error}</Text>}
-      {busy ? <ActivityIndicator /> : <Button title="Sign in" onPress={submit} disabled={!email || !password} />}
-    </View>
+    <SafeAreaView style={styles.flex}>
+    <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+      <ScrollView contentContainerStyle={styles.container} keyboardShouldPersistTaps="handled">
+        <View style={styles.brand}>
+          <Logo size={40} />
+        </View>
+
+        <View style={styles.intro}>
+          <Text style={styles.headline}>Ride across the city.</Text>
+          <Text style={type.body}>Scan a bike, ride, and park at any spot inside the service area.</Text>
+        </View>
+
+        <View style={styles.form}>
+          <View style={styles.field}>
+            <Text style={type.label} nativeID="emailLabel">
+              Email
+            </Text>
+            <TextInput
+              style={styles.input}
+              accessibilityLabelledBy="emailLabel"
+              placeholder="you@example.com"
+              placeholderTextColor={colors.muted}
+              autoCapitalize="none"
+              autoCorrect={false}
+              keyboardType="email-address"
+              value={email}
+              onChangeText={setEmail}
+            />
+          </View>
+          <View style={styles.field}>
+            <Text style={type.label} nativeID="passwordLabel">
+              Password
+            </Text>
+            <TextInput
+              style={styles.input}
+              accessibilityLabelledBy="passwordLabel"
+              placeholder="Password"
+              placeholderTextColor={colors.muted}
+              secureTextEntry
+              value={password}
+              onChangeText={setPassword}
+              onSubmitEditing={submit}
+            />
+          </View>
+          {error && <Banner tone="danger">{error}</Banner>}
+        </View>
+
+        <View style={styles.actions}>
+          <Button title="Sign in" onPress={submit} disabled={!email || !password} busy={busy} />
+        </View>
+      </ScrollView>
+    </KeyboardAvoidingView>
+    </SafeAreaView>
   );
 };
 
 export default LoginScreen;
 
 const styles = StyleSheet.create({
-  container: { flex: 1, justifyContent: 'center', gap: 12, padding: 24 },
-  input: { borderWidth: 1, borderColor: '#999', borderRadius: 6, padding: 10, fontSize: 16 },
-  error: { color: '#b00020' },
+  flex: { flex: 1, backgroundColor: colors.background },
+  container: { flexGrow: 1, padding: 24, paddingTop: 32, gap: 32 },
+  brand: { alignItems: 'flex-start' },
+  intro: { gap: 10 },
+  headline: { fontSize: 32, lineHeight: 38, fontWeight: '700', color: colors.ink },
+  form: { gap: 16 },
+  field: { gap: 6 },
+  input: {
+    height: 52,
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: radius.field,
+    paddingHorizontal: 16,
+    fontSize: 16,
+    color: colors.ink,
+  },
+  actions: { marginTop: 'auto' },
 });
