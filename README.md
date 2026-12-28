@@ -47,3 +47,25 @@ Switch the profile for all locks:
 ```bash
 experiments/scripts/netem_profile.sh weak3g   # good4g | weak3g | lossy | outage | clear
 ```
+
+## Theft detection
+
+The shared detector is in `backend/theft_detection/` and runs on the bike (edge, the default) or on the backend (cloud). To replay a scenario on bike B001:
+
+```bash
+make theft-reset                          # close alerts, end test rides, reset B001
+make sim scenario=theft speed=4           # also: tow, knock, wind, drift, ride_out, ride_in
+make sim scenario=theft detect=cloud      # let the backend decide instead of the bike
+make netem p=outage                       # cut the bike's network; make netem p=clear restores it
+```
+
+The operator page is at http://localhost:8000/ops. Details: [docs/theft-detection-use-cases.md](docs/theft-detection-use-cases.md).
+
+## Experiments
+
+| Experiment | Command | Results |
+| --- | --- | --- |
+| Experiment 1: unlock delivery | `make exp1` (smoke run: `make exp1-smoke`) | `experiments/results/exp1/`, `experiments/results/exp1_keepalive/` |
+| Experiment 2: theft detection, offline | `make exp2-data`, then `make exp2-offline` | `experiments/results/exp2/` |
+| Experiment 2: edge vs cloud, live | `make exp2` (smoke run: `make exp2-smoke`) | `experiments/results/exp2/live_*` |
+| Park validation | `cd backend && PYTHONPATH=. uv run python ../experiments/scripts/park_validation.py` | `experiments/results/park_validation/` |
